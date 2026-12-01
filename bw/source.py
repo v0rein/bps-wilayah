@@ -16,6 +16,9 @@ PERIODE_KMD = "2025"
 Row = tuple[str, str, str, str | None, str | None, str | None]
 
 _KMD_LEN = {"prov": 2, "kab": 4, "kec": 6, "desa": 10}
+# BPS renders regency codes as decimals, losing a trailing zero ("33.10" -> "33.1"). Only
+# regencies show it; kec/desa codes carry the full parent prefix and stay strict.
+SHORT_TAIL_LEVELS = {"kab"}
 _last_call = 0.0
 
 
@@ -27,12 +30,23 @@ class ShapeError(SourceError):
     pass
 
 
-def norm_kmd(raw: str | None, level: str) -> str | None:
-    """Digits-only Kemendagri code; None for empty. Wrong length or non-digit raises ShapeError."""
+def _is_short_tail(raw: str) -> bool:
+    """'11.1': exactly two dotted segments, 2 digits then 1 digit (a truncated 'NN.N0')."""
+    a, _, b = "".join(raw.split()).partition(".")
+    return len(a) == 2 and len(b) == 1 and a.isascii() and a.isdigit() and b.isascii() and b.isdigit()
+
+def norm_kmd(raw: str | None, level: str, tolerate_short_tail: bool = False) -> str | None:
+    """Digits-only Kemendagri code; None for empty. Wrong length or non-digit raises ShapeError.
+
+    tolerate_short_tail: a SHORT_TAIL_LEVELS value shaped like '11.1' returns None ("unresolved,
+    pending repair from child codes", see build.py) instead of raising.
+    """
     if raw is None:
         return None
     if not isinstance(raw, str):
         raise ShapeError(f"kode_pum not a string: {raw!r}")
+    if tolerate_short_tail and level in SHORT_TAIL_LEVELS and _is_short_tail(raw):
+        return None
     s = "".join(raw.replace(".", "").split())
     if not s:
         return None
@@ -57,7 +71,7 @@ def _text(item: dict, key: str) -> str:
     return _clean(v)
 
 
-def parse_list(payload, level: str, parent_bps: str | None) -> list[Row]:
+def parse_list(payload, level: str, parent_bps: str | None, tolerate_short_tail: bool = False) -> list[Row]:
     if not isinstance(payload, list):
         hint = ""
         if isinstance(payload, dict) and "__PHP_Incomplete_Class_Name" in payload:
@@ -72,7 +86,7 @@ def parse_list(payload, level: str, parent_bps: str | None) -> list[Row]:
             raise ShapeError(f"non-digit kode_bps {kode_bps!r}")
         nama_bps = _text(item, "nama_bps")
         try:
-            kode_kmd = norm_kmd(item.get("kode_pum"), level)
+            kode_kmd = norm_kmd(item.get("kode_pum"), level, tolerate_short_tail)
         except ShapeError as e:
             raise ShapeError(
                 f"row kode_bps={kode_bps!r} nama_bps={nama_bps!r} level={level!r} "
@@ -122,13 +136,38 @@ def _path(level: str, parent_bps: str | None) -> str:
         return f"villages-by-period-and-district/{PERIODE_BPS}/{PERIODE_KMD}/{parent_bps}"
     raise ValueError(f"unknown level {level!r}")
 
-def parse_node(raw: bytes, level: str, parent_bps: str | None) -> list[Row]:
-    """Rows from one verbatim response body. Used for fresh fetches and for archive replay."""
+def _load(raw: bytes, level: str, parent_bps: str | None):
     try:
-        payload = json.loads(raw)
+        return json.loads(raw)
     except ValueError as e:  # JSONDecodeError and UnicodeDecodeError are both ValueErrors
         raise ShapeError(f"{level} node {parent_bps!r}: response is not JSON ({e})") from e
-    return parse_list(payload, level, parent_bps)
+
+def parse_node(raw: bytes, level: str, parent_bps: str | None) -> list[Row]:
+    """Rows from one verbatim response body. Used for fresh fetches and for archive replay."""
+    return parse_list(_load(raw, level, parent_bps), level, parent_bps,
+                      tolerate_short_tail=level in SHORT_TAIL_LEVELS)
+
+def _short_tail(raw: bytes, level: str) -> dict[str, tuple[str, str | None]]:
+    """{kode_bps: (raw kode_pum, cleaned nama_pum)} for the rows parse_list tolerated."""
+    if level not in SHORT_TAIL_LEVELS:
+        return {}
+    payload = _load(raw, level, None)
+    if not isinstance(payload, list):
+        raise ShapeError(f"expected a list, got {type(payload).__name__}")
+    out = {}
+    for item in payload:
+        if isinstance(item, dict) and isinstance(item.get("kode_pum"), str) and _is_short_tail(item["kode_pum"]):
+            n = item.get("nama_pum")
+            out[_text(item, "kode_bps")] = (item["kode_pum"], _clean(n) or None if isinstance(n, str) else None)
+    return out
+
+def short_tail_codes(raw: bytes, level: str) -> dict[str, str]:
+    """{kode_bps: raw kode_pum} for exactly the rows parse_node left NULL as pending repair."""
+    return {k: v[0] for k, v in _short_tail(raw, level).items()}
+
+def short_tail_names(raw: bytes, level: str) -> dict[str, str | None]:
+    """{kode_bps: nama_pum} for the same rows; the repair needs the name the NULL row lacks."""
+    return {k: v[1] for k, v in _short_tail(raw, level).items()}
 
 def fetch_node(level: str, parent_bps: str | None) -> tuple[bytes, list[Row]]:
     """(verbatim response bytes, parsed rows) for the children of one node."""

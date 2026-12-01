@@ -45,6 +45,8 @@ def run(kind: str, state_dir, raw_dir) -> int:
                       max_level="desa" if kind == "backfill" else "kec", refetch=kind == "refresh")
         stats.update(counts)
         stats.update(totals)
+        stats["repaired"] = counts.get("repaired", 0)  # documented repairs, not failures
+        stats["repaired_detail"] = counts.get("repaired_detail", [])
         # Defence in depth. walk() already raises on zero provinces, and a resume replays archived
         # rows so counts are nonzero there; check() would also fail an empty level. Kept so no
         # future path can reach save_state with nothing to publish.
@@ -70,7 +72,7 @@ def run(kind: str, state_dir, raw_dir) -> int:
     except Exception as e:
         return _fail(con, started, "error", stats, state_dir, e)
     print(f"{kind} ok: " + " ".join(f"{k}={counts[k]}" for k in LEVELS)
-          + f" new={totals['new']} changed={totals['changed']} info={len(stats['info'])}", flush=True)
+          + f" new={totals['new']} changed={totals['changed']} repaired={stats['repaired']} info={len(stats['info'])}", flush=True)
     return 0
 
 def main(argv=None) -> int:

@@ -349,6 +349,90 @@ def test_walk_refetch_ignores_archive():
             assert b"OLD" not in fh.read()
         assert not list(raw.rglob("*.tmp"))
 
+# --- truncated regency codes ("33.1" for 33.10), repaired from kecamatan --------------------------
+
+def short_tree(kab_raw="33.1", kecs=("33.10.01", "33.10.02"), other=None):
+    """prov 33 -> kab 3310 (BPS sent kab_raw) [+ optional 'other' (kode_bps, kode_pum) sibling] -> kecs."""
+    kabs = [{"kode_bps": "3310", "nama_bps": "KLATEN", "kode_pum": kab_raw, "nama_pum": "KAB. KLATEN"}]
+    if other:
+        kabs.append({"kode_bps": other[0], "nama_bps": "OTHER", "kode_pum": other[1], "nama_pum": "OTHER"})
+    kids = {"3310": [{"kode_bps": f"3310{i:03d}", "nama_bps": f"KEC{i}", "kode_pum": c, "nama_pum": f"K{i}"}
+                     for i, c in enumerate(kecs, 1)]}
+    if other:
+        kids[other[0]] = [{"kode_bps": other[0] + "001", "nama_bps": "OKEC", "kode_pum": "33.99.01", "nama_pum": "O"}]
+    bodies = {("prov", None): [{"kode_bps": "33", "nama_bps": "JATENG", "kode_pum": "33", "nama_pum": "JATENG"}],
+              ("kab", "33"): kabs}
+
+    def fetch_node(level, parent):
+        if level == "desa":  # one village under the first kecamatan, none elsewhere
+            payload = [{"kode_bps": "3310001001", "nama_bps": "DESA", "kode_pum": "33.10.01.1001", "nama_pum": "D"}]                 if parent == "3310001" else []
+            raw = json.dumps(payload).encode()
+            return raw, source.parse_node(raw, level, parent)
+        payload = bodies[(level, parent)] if (level, parent) in bodies else kids.get(parent, [])
+        raw = json.dumps(payload).encode()
+        return raw, source.parse_node(raw, level, parent)
+    return fetch_node
+
+def test_repair_from_children():
+    with tempfile.TemporaryDirectory() as d:
+        counts, rows = run(Path(d), short_tree())
+        kab = [r for r in rows if r[0] == "kab"]
+        assert kab[0][3] is None  # the raw row goes out NULL first ...
+        assert kab[-1] == ("kab", "3310", "KLATEN", "3310", "KAB. KLATEN", "33"), kab  # ... then corrected
+        assert counts["repaired"] == 1, counts
+        assert counts["repaired_detail"] == [{"kode_bps": "3310", "nama_bps": "KLATEN", "raw": "33.1",
+                                              "derived": "3310"}], counts
+
+def test_repair_children_disagree_fails():
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            run(Path(d), short_tree(kecs=("33.10.01", "33.20.01")))
+            assert False, "expected SourceError"
+        except SourceError as e:
+            m = str(e)
+            assert "3310" in m and "KLATEN" in m and "33.1" in m and "3320" in m, m
+
+def test_repair_no_children_fails():
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            run(Path(d), short_tree(kecs=()))
+            assert False, "expected SourceError"
+        except SourceError as e:
+            assert "3310" in str(e) and "zero kec" in str(e), e  # the zero-children rule names the node
+
+def test_repair_collision_fails():
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            run(Path(d), short_tree(other=("3399", "33.10")))  # a sibling already owns 3310
+            assert False, "expected SourceError"
+        except SourceError as e:
+            m = str(e)
+            assert "3310" in m and "KLATEN" in m and "33.1" in m and "already used" in m, m
+
+def test_repair_on_resume():
+    with tempfile.TemporaryDirectory() as d:
+        raw = Path(d)
+        c1, rows1 = run(raw, short_tree())
+        c2, rows2 = run(raw, no_fetch)
+        assert c2["skipped"] > 0 and c2["repaired"] == 1, c2
+        assert c2["repaired_detail"] == c1["repaired_detail"]
+        assert ("kab", "3310", "KLATEN", "3310", "KAB. KLATEN", "33") in rows2
+
+def test_genuine_null_not_repaired():
+    with tempfile.TemporaryDirectory() as d:
+        counts, rows = run(Path(d), short_tree(kab_raw=""))
+        assert counts.get("repaired", 0) == 0 and "repaired_detail" not in counts, counts
+        (kab,) = [r for r in rows if r[0] == "kab"]
+        assert kab[3] is None and kab[4] is None, kab  # still NULL, run did not fail
+
+def test_repair_needs_kecamatan_level():
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            run(Path(d), short_tree(), max_level="kab")
+            assert False, "expected SourceError"
+        except SourceError as e:
+            assert "3310" in str(e), e
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

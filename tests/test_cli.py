@@ -137,6 +137,23 @@ def test_ok_stats_carry_info():
         st = json.loads(open_state(dirs(d)[0]).execute("SELECT stats FROM run_log").fetchone()[0])
         assert st["info"] == ["INFO reverse duplicate: x"] and st["new"] == 17 and st["desa"] == 8, st
 
+def test_repaired_in_stats():
+    from test_build import short_tree
+    with tempfile.TemporaryDirectory() as d:
+        assert go("backfill", d, short_tree()) == 0
+        con = open_state(dirs(d)[0])
+        st = json.loads(con.execute("SELECT stats FROM run_log").fetchone()[0])
+        assert st["repaired"] == 1 and st["repaired_detail"] == [
+            {"kode_bps": "3310", "nama_bps": "KLATEN", "raw": "33.1", "derived": "3310"}], st
+        assert con.execute("SELECT kode_kmd, nama_kmd FROM bridge WHERE level='kab'").fetchall() == [("3310", "KAB. KLATEN")]
+        assert statuses(d) == ["ok"]
+
+def test_no_repairs_reports_zero():
+    with tempfile.TemporaryDirectory() as d:
+        assert go("backfill", d, tree()) == 0
+        st = json.loads(open_state(dirs(d)[0]).execute("SELECT stats FROM run_log").fetchone()[0])
+        assert st["repaired"] == 0 and st["repaired_detail"] == [], st
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

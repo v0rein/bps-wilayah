@@ -35,6 +35,29 @@ def test_norm_kmd():
         raises_shape(norm_kmd, *bad)
 
 
+def test_norm_kmd_short_tail_tolerated():
+    assert norm_kmd("11.1", "kab", tolerate_short_tail=True) is None
+    raises_shape(norm_kmd, "11.1", "kab")  # strict by default
+    for lvl in ("kec", "desa", "prov"):  # only regencies show the defect
+        raises_shape(norm_kmd, "11.1", lvl, True)
+    assert norm_kmd("11.10", "kab", tolerate_short_tail=True) == "1110"  # a full tail is untouched
+    for bad in ("11.123", "1.1", "11.A", "111"):  # every other malformed value still raises
+        raises_shape(norm_kmd, bad, "kab", True)
+    (row,) = parse_list([{"kode_bps": "3310", "nama_bps": "KLATEN", "kode_pum": "33.1", "nama_pum": "KLATEN"}],
+                        "kab", "33", tolerate_short_tail=True)
+    assert row == ("kab", "3310", "KLATEN", None, None, "33"), row
+    raises_shape(parse_list, [{"kode_bps": "3310", "nama_bps": "K", "kode_pum": "33.1"}], "kab", "33")
+
+def test_short_tail_codes():
+    raw = json.dumps([{"kode_bps": "3310", "nama_bps": "KLATEN", "kode_pum": "33.1", "nama_pum": "KAB.\nKLATEN"},
+                      {"kode_bps": "3311", "nama_bps": "SUKOHARJO", "kode_pum": "33.11", "nama_pum": "SUKOHARJO"},
+                      {"kode_bps": "3312", "nama_bps": "X", "kode_pum": "", "nama_pum": "STRAY"}]).encode()
+    assert source.short_tail_codes(raw, "kab") == {"3310": "33.1"}
+    assert source.short_tail_names(raw, "kab") == {"3310": "KAB. KLATEN"}
+    assert source.short_tail_codes(raw, "kec") == {}
+    rows = source.parse_node(raw, "kab", "33")
+    assert [r[3] for r in rows] == [None, "3311", None]
+
 def test_non_digit_kmd_raises():
     for bad in [("31.7A", "kab"), ("31-74", "kab"), ("31.74.09.10O6", "desa")]:
         raises_shape(norm_kmd, *bad)
