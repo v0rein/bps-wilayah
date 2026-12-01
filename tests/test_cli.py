@@ -71,6 +71,20 @@ def test_check_failure_keeps_bridge():
         assert bridge_bytes(d) == before
         assert statuses(d) == ["ok", "check_failed"]
 
+def test_check_failure_with_changed_data_keeps_bridge():
+    # The real guarantee: a run that fetched DIFFERENT data but fails its check must NOT publish it.
+    # Uses refresh (refetch=True) with a renamed province, so merged rows genuinely differ from disk;
+    # if the failure path wrongly called save_state, bridge.parquet bytes would change and this catches it.
+    from test_build import mk
+    with tempfile.TemporaryDirectory() as d:
+        assert go("backfill", d, tree()) == 0
+        before = bridge_bytes(d)
+        changed = tree(get_provinces=lambda: [mk("prov", "11", None, "ACEH BARU"), mk("prov", "12", None, "SUMUT")])
+        with Patch(check=lambda con: ["FAIL forced after changed merge"]):
+            assert go("refresh", d, changed) == 1
+        assert bridge_bytes(d) == before, "a failed run published changed data"
+        assert statuses(d) == ["ok", "check_failed"]
+
 def test_source_failure_keeps_bridge():
     with tempfile.TemporaryDirectory() as d:
         assert go("backfill", d, tree()) == 0
