@@ -201,6 +201,17 @@ def test_get_provinces_php_object_raises():
     raise AssertionError("expected ShapeError")
 
 
+def test_names_are_single_line():
+    # A newline in a name breaks DuckDB read_csv on the store staging path, which would
+    # abort a multi-hour walk partway through. parse_list collapses whitespace so it can't.
+    payload = [{"kode_bps": "1101", "nama_bps": "SIME\nULUE\t X", "kode_pum": "11.01",
+                "nama_pum": "KAB.\nSIMEULUE", "level": "kab"}]
+    (row,) = parse_list(payload, "kab", "11")
+    assert row[2] == "SIME ULUE X", row[2]
+    assert row[4] == "KAB. SIMEULUE", row[4]
+    assert not any(c in (row[2] + (row[4] or "")) for c in "\n\r\t")
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

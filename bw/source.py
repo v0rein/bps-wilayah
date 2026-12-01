@@ -44,11 +44,17 @@ def norm_kmd(raw: str | None, level: str) -> str | None:
     return s
 
 
+def _clean(s: str) -> str:
+    """Collapse internal whitespace. A newline in a name breaks DuckDB's read_csv on the
+    staging path (store.py), which would abort a multi-hour walk; names are single-line data."""
+    return " ".join(s.split())
+
+
 def _text(item: dict, key: str) -> str:
     v = item.get(key)
     if not isinstance(v, str) or not v.strip():
         raise ShapeError(f"missing/empty {key!r} in {item!r}")
-    return v.strip()
+    return _clean(v)
 
 
 def parse_list(payload, level: str, parent_bps: str | None) -> list[Row]:
@@ -76,7 +82,7 @@ def parse_list(payload, level: str, parent_bps: str | None) -> list[Row]:
         nama_kmd = None
         if kode_kmd is not None:
             n = item.get("nama_pum")
-            nama_kmd = n.strip() or None if isinstance(n, str) else None
+            nama_kmd = _clean(n) or None if isinstance(n, str) else None
         out.append((level, kode_bps, nama_bps, kode_kmd, nama_kmd, parent_bps))
     return out
 
