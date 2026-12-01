@@ -109,7 +109,7 @@ def test_walk_full():
     with tempfile.TemporaryDirectory() as d:
         counts, rows = run(Path(d), tree())
         assert counts == {"prov": 2, "kab": 3, "kec": 4, "desa": 8, "skipped": 0, "zero_village_kec": 0,
-                      "zero_village_kec_codes": []}, counts
+                      "zero_village_kec_codes": [], "no_counterpart": 8, "no_counterpart_detail": []}, counts
         assert len(rows) == 17 and len({(r[0], r[1]) for r in rows}) == 17  # every row exactly once
         for r in rows:
             if r[0] == "desa":
@@ -515,6 +515,43 @@ def test_repair_whitespace_raw():
         counts, rows = run(Path(d), short_tree(kab_raw=" 33.1 "))
         assert ("kab", "3310", "KLATEN", "3310", "KAB. KLATEN", "33") in rows
         assert counts["repaired"] == 1, counts
+
+def zero_tree(kab_raw="0", desa_raw="0"):
+    """prov 33 -> kab 3310 -> kec 3310001 (33.10.01) -> desas: one normal, one with a zero placeholder.
+    kab_raw is what BPS sent for the regency; a placeholder there must stay NULL even though the
+    kecamatan would prove '3310'."""
+    def d(code, pum, nama_pum):
+        return {"kode_bps": code, "nama_bps": f"D{code}", "kode_pum": pum, "nama_pum": nama_pum}
+    bodies = {("prov", None): [{"kode_bps": "33", "nama_bps": "JATENG", "kode_pum": "33", "nama_pum": "JATENG"}],
+              ("kab", "33"): [{"kode_bps": "3310", "nama_bps": "KLATEN", "kode_pum": kab_raw, "nama_pum": "0"}],
+              ("kec", "3310"): [{"kode_bps": "3310001", "nama_bps": "KEC1", "kode_pum": "33.10.01", "nama_pum": "K1"}],
+              ("desa", "3310001"): [d("3310001001", "33.10.01.1001", "OK"), d("3310001002", desa_raw, "0")]}
+
+    def fetch_node(level, parent):
+        raw = json.dumps(bodies[(level, parent)]).encode()
+        return raw, source.parse_node(raw, level, parent)
+    return fetch_node
+
+def test_zero_placeholder_counted_not_repaired():
+    with tempfile.TemporaryDirectory() as d:
+        counts, rows = run(Path(d), zero_tree())
+        desa = {r[1]: r for r in rows if r[0] == "desa"}
+        assert desa["3310001001"][3] == "3310011001", desa
+        assert desa["3310001002"] == ("desa", "3310001002", "D3310001002", None, None, "3310001"), desa
+        (kab,) = [r for r in rows if r[0] == "kab"]
+        assert kab == ("kab", "3310", "KLATEN", None, None, "33"), kab  # kecamatan say 3310; placeholder wins
+        assert counts.get("repaired", 0) == 0 and "repaired_detail" not in counts, counts
+        assert counts["no_counterpart"] == 2, counts
+        assert counts["no_counterpart_detail"] == [
+            {"level": "kab", "kode_bps": "3310", "nama_bps": "KLATEN", "raw": "0"},
+            {"level": "desa", "kode_bps": "3310001002", "nama_bps": "D3310001002", "raw": "0"}], counts
+        # resume replays the archive and reports the same
+        c2, rows2 = run(Path(d), no_fetch)
+        assert c2["no_counterpart"] == 2 and c2["no_counterpart_detail"] == counts["no_counterpart_detail"], c2
+        assert sorted(rows2) == sorted(rows)
+    with tempfile.TemporaryDirectory() as d:  # a plain empty string is NULL and counted, but not "detail"
+        counts, rows = run(Path(d), zero_tree(kab_raw="", desa_raw=""))
+        assert counts["no_counterpart"] == 2 and counts["no_counterpart_detail"] == [], counts
 
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

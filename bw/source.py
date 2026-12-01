@@ -30,13 +30,21 @@ class ShapeError(SourceError):
     pass
 
 
+def _is_zero(raw: str) -> bool:
+    """BPS's 'no Kemendagri counterpart' placeholder: digits present, all '0' ('0', '00', '0.0')."""
+    s = "".join(raw.replace(".", "").split())
+    return bool(s) and set(s) == {"0"}
+
 def _is_short_tail(raw: str) -> bool:
-    """'11.1': exactly two dotted segments, 2 digits then 1 digit (a truncated 'NN.N0')."""
+    """'11.1': exactly two dotted segments, 2 digits then 1 digit (a truncated 'NN.N0'). Never '00.0'."""
+    if _is_zero(raw):
+        return False
     a, _, b = "".join(raw.split()).partition(".")
     return len(a) == 2 and len(b) == 1 and a.isascii() and a.isdigit() and b.isascii() and b.isdigit()
 
 def norm_kmd(raw: str | None, level: str, tolerate_short_tail: bool = False) -> str | None:
-    """Digits-only Kemendagri code; None for empty. Wrong length or non-digit raises ShapeError.
+    """Digits-only Kemendagri code; None for empty or an all-zero placeholder ("0", "0.0": BPS stating
+    no counterpart, at any level). Wrong length or non-digit raises ShapeError.
 
     tolerate_short_tail: a SHORT_TAIL_LEVELS value shaped like '11.1' returns None ("unresolved,
     pending repair from child codes", see build.py) instead of raising.
@@ -45,10 +53,10 @@ def norm_kmd(raw: str | None, level: str, tolerate_short_tail: bool = False) -> 
         return None
     if not isinstance(raw, str):
         raise ShapeError(f"kode_pum not a string: {raw!r}")
-    if tolerate_short_tail and level in SHORT_TAIL_LEVELS and _is_short_tail(raw):
-        return None
     s = "".join(raw.replace(".", "").split())
-    if not s:
+    if not s or _is_zero(raw):  # first: a placeholder must never reach the short-tail or length rules
+        return None
+    if tolerate_short_tail and level in SHORT_TAIL_LEVELS and _is_short_tail(raw):
         return None
     if not s.isascii() or not s.isdigit():
         raise ShapeError(f"non-digit kode_pum {raw!r} at level {level!r}")
@@ -168,6 +176,14 @@ def short_tail_codes(raw: bytes, level: str) -> dict[str, str]:
 def short_tail_names(raw: bytes, level: str) -> dict[str, str | None]:
     """{kode_bps: nama_pum} for the same rows; the repair needs the name the NULL row lacks."""
     return {k: v[1] for k, v in _short_tail(raw, level).items()}
+
+def placeholder_codes(raw: bytes, level: str) -> dict[str, str]:
+    """{kode_bps: raw kode_pum} for rows whose kode_pum is an all-zero placeholder (BPS said "none")."""
+    payload = _load(raw, level, None)
+    if not isinstance(payload, list):
+        raise ShapeError(f"expected a list, got {type(payload).__name__}")
+    return {_text(i, "kode_bps"): i["kode_pum"] for i in payload
+            if isinstance(i, dict) and isinstance(i.get("kode_pum"), str) and _is_zero(i["kode_pum"])}
 
 def fetch_node(level: str, parent_bps: str | None) -> tuple[bytes, list[Row]]:
     """(verbatim response bytes, parsed rows) for the children of one node."""

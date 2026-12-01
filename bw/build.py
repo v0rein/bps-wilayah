@@ -12,6 +12,7 @@ from bw.source import Row, ShapeError, SourceError
 ZERO_OK_LEVELS = {"kec"}
 MAX_ZERO_CODES = 200  # bounds the stored list; the count stays exact
 MAX_REPAIRED_DETAIL = 50  # same: the repaired count stays exact
+MAX_NO_COUNTERPART_DETAIL = 50  # same: the no_counterpart count stays exact
 
 _CHILD = {None: "prov", "prov": "kab", "kab": "kec", "kec": "desa"}
 _ORDER = {"prov": 0, "kab": 1, "kec": 2, "desa": 3}
@@ -62,6 +63,13 @@ def _node(raw_dir: Path, parent_level, key: str, counts: dict, on_rows,
         out = [r for r in rows if r[1] not in pend]
         if out:
             on_rows(out)
+        # counted from the archive replay too, so a resumed run reports the same numbers
+        counts["no_counterpart"] += sum(1 for r in out if r[3] is None)
+        names = {r[1]: r[2] for r in rows}
+        for k, raw_pum in source.placeholder_codes(raw, level).items():
+            if len(counts["no_counterpart_detail"]) < MAX_NO_COUNTERPART_DETAIL:
+                counts["no_counterpart_detail"].append(
+                    {"level": level, "kode_bps": k, "nama_bps": names[k], "raw": raw_pum})
     elif parent_level == "kec":
         counts["zero_village_kec"] += 1  # counted on resume too, so a resumed run reports the same
         if len(counts["zero_village_kec_codes"]) < MAX_ZERO_CODES:
@@ -112,13 +120,15 @@ def walk(raw_dir: Path, fetched_at, on_rows, max_level: str = "desa", refetch: b
     zero_village_kec_codes (first 200 codes, for review: an empty answer may be transient).
     A kab whose code BPS truncated ("33.1" for 33.10) is repaired from its kecamatan, or the walk
     raises; repaired / repaired_detail (first 50) appear in the counts once a repair happened.
+    no_counterpart: emitted rows with a NULL kode_kmd; no_counterpart_detail (first 50): the subset BPS
+    marked with an all-zero kode_pum placeholder. Stored NULL, never repaired or inferred.
     fetched_at is unused here: rows carry no timestamp, the caller stamps them in merge.
     """
     if max_level not in _ORDER:
         raise ValueError(f"unknown max_level {max_level!r}")
     raw_dir = Path(raw_dir)
     counts = {"prov": 0, "kab": 0, "kec": 0, "desa": 0, "skipped": 0, "zero_village_kec": 0,
-              "zero_village_kec_codes": []}
+              "zero_village_kec_codes": [], "no_counterpart": 0, "no_counterpart_detail": []}
     plain: dict = {}  # kode_kmd -> (kode_bps, nama_bps) of every unrepaired kab row, whole walk
     repaired: list = []  # (kode_bps, nama_bps, raw kode_pum, derived); checked against plain after the walk
 

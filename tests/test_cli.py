@@ -154,6 +154,18 @@ def test_no_repairs_reports_zero():
         st = json.loads(open_state(dirs(d)[0]).execute("SELECT stats FROM run_log").fetchone()[0])
         assert st["repaired"] == 0 and st["repaired_detail"] == [], st
 
+def test_no_counterpart_in_stats():
+    from test_build import zero_tree
+    with tempfile.TemporaryDirectory() as d:
+        assert go("backfill", d, zero_tree()) == 0
+        con = open_state(dirs(d)[0])
+        st = json.loads(con.execute("SELECT stats FROM run_log").fetchone()[0])
+        assert st["no_counterpart"] == 2 and [x["kode_bps"] for x in st["no_counterpart_detail"]] == ["3310", "3310001002"], st
+        assert st["no_counterpart_detail"][1] == {"level": "desa", "kode_bps": "3310001002",
+                                                  "nama_bps": "D3310001002", "raw": "0"}, st
+        assert con.execute("SELECT kode_kmd, nama_kmd FROM bridge WHERE kode_bps='3310001002'").fetchall() == [(None, None)]
+        assert statuses(d) == ["ok"]
+
 def test_refresh_no_phantom_changes():
     # a repaired regency used to go out NULL then corrected, so every refresh counted ~2 changes per regency
     from test_build import short_tree

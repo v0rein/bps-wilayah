@@ -48,6 +48,26 @@ def test_norm_kmd_short_tail_tolerated():
     assert row == ("kab", "3310", "KLATEN", None, None, "33"), row
     raises_shape(parse_list, [{"kode_bps": "3310", "nama_bps": "K", "kode_pum": "33.1"}], "kab", "33")
 
+def test_norm_kmd_zero_placeholder_is_absent():
+    for lvl in ("prov", "kab", "kec", "desa"):
+        for tol in (False, True):
+            for z in ("0", "0.0", "00", " 0 ", "00.00.00.0000"):
+                assert norm_kmd(z, lvl, tolerate_short_tail=tol) is None, (z, lvl, tol)
+    assert norm_kmd("31.74.09.1006", "desa", True) == "3174091006"  # a real code still parses
+    assert norm_kmd("11.1", "kab", True) is None and norm_kmd("10", "prov") == "10"  # '10' is not all zeros
+    for bad in (("10.0", "desa"), ("0.1", "kab"), ("00A", "kab"), ("3174", "desa"), ("0A", "prov")):
+        raises_shape(norm_kmd, *bad)  # non-zero malformed still raises
+    (row,) = parse_list([{"kode_bps": "1102043010", "nama_bps": "SILAKAR UDANG", "kode_pum": "0", "nama_pum": "0"}],
+                        "desa", "1102043")
+    assert row == ("desa", "1102043010", "SILAKAR UDANG", None, None, "1102043"), row
+    raw = json.dumps([{"kode_bps": "3310", "nama_bps": "K", "kode_pum": "0", "nama_pum": "0"},
+                      {"kode_bps": "3311", "nama_bps": "S", "kode_pum": "0.0", "nama_pum": "0"},
+                      {"kode_bps": "3312", "nama_bps": "X", "kode_pum": "", "nama_pum": "0"},
+                      {"kode_bps": "3313", "nama_bps": "Y", "kode_pum": "33.1", "nama_pum": "Y"}]).encode()
+    assert source.short_tail_codes(raw, "kab") == {"3313": "33.1"}  # zero rows are not pending repair
+    assert source.placeholder_codes(raw, "kab") == {"3310": "0", "3311": "0.0"}  # '' is not a placeholder
+    assert source.parse_node(raw, "kab", "33")[0][3] is None
+
 def test_short_tail_codes():
     raw = json.dumps([{"kode_bps": "3310", "nama_bps": "KLATEN", "kode_pum": "33.1", "nama_pum": "KAB.\nKLATEN"},
                       {"kode_bps": "3311", "nama_bps": "SUKOHARJO", "kode_pum": "33.11", "nama_pum": "SUKOHARJO"},
