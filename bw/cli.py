@@ -45,6 +45,9 @@ def run(kind: str, state_dir, raw_dir) -> int:
                       max_level="desa" if kind == "backfill" else "kec", refetch=kind == "refresh")
         stats.update(counts)
         stats.update(totals)
+        # Defence in depth. walk() already raises on zero provinces, and a resume replays archived
+        # rows so counts are nonzero there; check() would also fail an empty level. Kept so no
+        # future path can reach save_state with nothing to publish.
         if sum(counts[k] for k in LEVELS) == 0 and con.execute("SELECT count(*) FROM bridge").fetchone()[0] == 0:
             raise SourceError("refusing to publish empty: 0 rows fetched and bridge is empty")
         msgs = check(con)
@@ -56,8 +59,12 @@ def run(kind: str, state_dir, raw_dir) -> int:
             save_run_log(con, state_dir)
             print("check failed:\n" + "\n".join(fatal), file=sys.stderr)
             return 1
-        log_run(con, started, "ok", stats)
+        # Publish bridge first, THEN record "ok" and persist the run_log. If save_state raises,
+        # no "ok" row was ever written, so the audit trail can't claim a run that didn't publish
+        # (the project's "a bad run recorded, never published" rule, applied to the log itself).
         save_state(con, state_dir)
+        log_run(con, started, "ok", stats)
+        save_run_log(con, state_dir)
     except SourceError as e:
         return _fail(con, started, "source_failed", stats, state_dir, e)
     except Exception as e:
