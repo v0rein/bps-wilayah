@@ -167,6 +167,28 @@ def test_get_regencies_and_districts_paths():
     assert rows == [("kec", "3171010", "B", "317409", None, "3171")]
 
 
+def test_fetch_node_returns_bytes_and_rows():
+    body = b'[{"kode_bps": "3171", "nama_bps": " A\\n", "kode_pum": "31.74", "nama_pum": "K"}]'
+    cases = (("prov", None, "/provinces?periode_bps=2025_1&periode_pum=2025"),
+             ("kab", "31", "/regencies/31"),
+             ("kec", "3171", "/districts/3171"),
+             ("desa", "3171010", "/villages-by-period-and-district/2025_1/2025/3171010"))
+    for level, parent, tail in cases:
+        body_l = body
+        if level != "kab":  # kode_pum length depends on level
+            code = {"prov": "31", "kec": "31.74.09", "desa": "31.74.09.1006"}[level]
+            body_l = body.replace(b"31.74", code.encode())
+        with fake_net(lambda req, b=body_l: FakeResp(b)) as (urls, _):
+            raw, rows = source.fetch_node(level, parent)
+        assert raw == body_l, level  # verbatim, not re-serialised
+        assert rows == parse_list(json.loads(body_l), level, parent), level
+        assert urls[0].endswith(tail), (level, urls[0])
+
+def test_parse_node_wraps_decode_error():
+    for bad in (b"not json", b"\xff\xfe\x00", b""):
+        raises_shape(source.parse_node, bad, "kab", "31")
+    assert source.parse_node(b"[]", "kab", "31") == []
+
 def test_fetch_retries_then_raises():
     def boom(req):
         raise OSError("down")

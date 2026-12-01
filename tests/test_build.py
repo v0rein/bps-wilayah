@@ -23,9 +23,8 @@ N_NODES = 1 + len(PROVS) + sum(map(len, KABS.values())) + sum(map(len, KECS.valu
 
 def mk(level, code, parent, name=None):
     # odd codes have no counterpart, so None must survive the archive round trip
-    kmd = None if int(code) % 2 else code
+    kmd = None if int(code) % 2 else code[:source._KMD_LEN[level]]
     return (level, code, name or f"N{code}", kmd, None if kmd is None else f"K{code}", parent)
-
 
 def tree(**override):
     def provs():
@@ -44,25 +43,52 @@ def tree(**override):
     t.update(override)
     return t
 
+def dotted(code):
+    """BPS sends Kemendagri codes dotted 2.2.2.4: 3174091006 -> 31.74.09.1006."""
+    return ".".join(p for p in (code[:2], code[2:4], code[4:6], code[6:]) if p)
+
+def body_of(rows):
+    """What BPS would send for these rows: dotted codes, a stray nama_pum on empty-counterpart rows."""
+    return json.dumps([{"kode_bps": r[1], "nama_bps": r[2], "kode_pum": dotted(r[3]) if r[3] else "",
+                        "nama_pum": r[4] if r[3] else "STRAY"} for r in rows]).encode()
+
+_KEY = {"prov": "get_provinces", "kab": "get_regencies", "kec": "get_districts", "desa": "get_villages"}
+
+def fake_fetch(t):
+    """source.fetch_node stand-in built from a tree of per-level row factories."""
+    def fetch_node(level, parent):
+        fn = t[_KEY[level]]
+        raw = body_of(fn() if level == "prov" else fn(parent))
+        return raw, source.parse_node(raw, level, parent)
+    return fetch_node
 
 @contextlib.contextmanager
-def patched(t):
-    old = {k: getattr(source, k) for k in t}
-    for k, v in t.items():
-        setattr(source, k, v)
+def patched(fn):
+    old = source.fetch_node
+    source.fetch_node = fn
     try:
         yield
     finally:
-        for k, v in old.items():
-            setattr(source, k, v)
-
+        source.fetch_node = old
 
 def run(raw, t):
     got = []
-    with patched(t):
+    with patched(t if callable(t) else fake_fetch(t)):
         counts = build.walk(raw, T1, got.append)
     return counts, [r for batch in got for r in batch]
 
+def no_fetch(level, parent):
+    raise AssertionError(f"refetched an archived node: {level} {parent}")
+
+def arch(raw, level, key):
+    return Path(raw) / source.PERIODE_BPS / level / f"{key}.json.gz"
+
+def put(raw, level, key, body):
+    f = arch(raw, level, key)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(f, "wb") as fh:
+        fh.write(body)
+    return f
 
 def all_rows():
     t = tree()
@@ -75,7 +101,6 @@ def all_rows():
         out += t["get_villages"](c)
     return out
 
-
 def boom(*a):
     raise AssertionError("refetched an archived node")
 
@@ -83,7 +108,8 @@ def boom(*a):
 def test_walk_full():
     with tempfile.TemporaryDirectory() as d:
         counts, rows = run(Path(d), tree())
-        assert counts == {"prov": 2, "kab": 3, "kec": 4, "desa": 8, "skipped": 0, "zero_village_kec": 0}, counts
+        assert counts == {"prov": 2, "kab": 3, "kec": 4, "desa": 8, "skipped": 0, "zero_village_kec": 0,
+                      "zero_village_kec_codes": []}, counts
         assert len(rows) == 17 and len({(r[0], r[1]) for r in rows}) == 17  # every row exactly once
         for r in rows:
             if r[0] == "desa":
@@ -97,7 +123,7 @@ def test_resume_skips_archived():
     with tempfile.TemporaryDirectory() as d:
         raw = Path(d)
         c1, rows1 = run(raw, tree())
-        c2, rows2 = run(raw, tree(get_provinces=boom, get_regencies=boom, get_districts=boom, get_villages=boom))
+        c2, rows2 = run(raw, no_fetch)
         assert c2["skipped"] == N_NODES, c2
         assert {k: v for k, v in c2.items() if k != "skipped"} == {k: v for k, v in c1.items() if k != "skipped"}
         assert sorted(rows2) == sorted(rows1)
@@ -145,7 +171,7 @@ def test_zero_regencies_fails():
             assert False, "expected SourceError"
         except SourceError as e:
             assert "12" in str(e), e
-        assert not (Path(d) / "kab" / "12.json.gz").exists()  # an empty failure is never archived
+        assert not arch(d, "kab", "12").exists()  # an empty failure is never archived
 
 
 def test_zero_districts_and_provinces_fail():
@@ -174,8 +200,8 @@ def test_raw_written_only_after_parse():
             assert False, "expected ShapeError"
         except ShapeError:
             pass
-        assert not (raw / "kec" / "1102.json.gz").exists()
-        assert (raw / "kec" / "1101.json.gz").exists()  # earlier success kept
+        assert not arch(raw, "kec", "1102").exists()
+        assert arch(raw, "kec", "1101").exists()  # earlier success kept
         assert not list(raw.rglob("*.tmp"))
         calls = []
 
@@ -185,7 +211,7 @@ def test_raw_written_only_after_parse():
 
         counts, rows = run(raw, tree(get_districts=spy))
         assert "1102" in calls and "1101" not in calls  # failed node retried, done node not
-        assert counts["kec"] == 4 and (raw / "kec" / "1102.json.gz").exists()
+        assert counts["kec"] == 4 and arch(raw, "kec", "1102").exists()
 
 
 def test_archive_roundtrip_rows_identical():
@@ -193,15 +219,105 @@ def test_archive_roundtrip_rows_identical():
         raw = Path(d)
         run(raw, tree())
         seen_none = False
-        for level, key, live in (("prov", "_root", tree()["get_provinces"]()),
-                                 ("kab", "11", tree()["get_regencies"]("11")),
-                                 ("desa", "1102010", tree()["get_villages"]("1102010"))):
-            with gzip.open(raw / level / f"{key}.json.gz", "rt", encoding="utf-8") as fh:
-                stored = json.load(fh)
-            assert [tuple(r) for r in stored] == live, (level, key)
+        for level, key, parent, live in (("prov", "_root", None, tree()["get_provinces"]()),
+                                         ("kab", "11", "11", tree()["get_regencies"]("11")),
+                                         ("desa", "1102010", "1102010", tree()["get_villages"]("1102010"))):
+            with gzip.open(arch(raw, level, key), "rb") as fh:
+                stored = fh.read()
+            assert source.parse_node(stored, level, parent) == live, (level, key)
             seen_none |= any(r[3] is None and r[4] is None for r in live)
         assert seen_none  # a None counterpart survives the archive
 
+def test_archive_holds_raw_bytes():
+    body = (b'[{"kode_bps":"3171010001","nama_bps":" CIPEDAK\\n","kode_pum":"31.74.09.1006",'
+            b'"nama_pum":"CIPEDAK"},{"kode_bps":"3171010002","nama_bps":"X","kode_pum":"","nama_pum":"STRAY"}]')
+    bodies = {"prov": b'[{"kode_bps":"31","nama_bps":"DKI","kode_pum":"31","nama_pum":"DKI"}]',
+              "kab": b'[{"kode_bps":"3171","nama_bps":"K","kode_pum":"31.74"}]',
+              "kec": b'[{"kode_bps":"3171010","nama_bps":"C","kode_pum":"31.74.09"}]',
+              "desa": body}
+
+    def fetch_node(level, parent):
+        return bodies[level], source.parse_node(bodies[level], level, parent)
+
+    with tempfile.TemporaryDirectory() as d:
+        run(Path(d), fetch_node)
+        with gzip.open(arch(d, "desa", "3171010"), "rb") as fh:
+            stored = fh.read()
+        assert stored == body, stored  # verbatim: dotted code, padded name, stray nama_pum all intact
+        assert json.loads(stored)[0]["kode_pum"] == "31.74.09.1006"
+        assert json.loads(stored)[1]["nama_pum"] == "STRAY"
+        assert not list(Path(d).rglob("*.tmp"))
+
+def test_resume_reparses_with_current_parser():
+    body = b'[{"kode_bps":"1101010001","nama_bps":"  A\\n B ","kode_pum":"11.01.01.0001","nama_pum":"AA"}]'
+    with tempfile.TemporaryDirectory() as d:
+        raw = Path(d)
+        run(raw, tree())
+        put(raw, "desa", "1101010", body)  # swap one archived node for a hand-made raw response
+        _, rows = run(raw, no_fetch)
+        want = source.parse_node(body, "desa", "1101010")
+        assert want == [("desa", "1101010001", "A B", "1101010001", "AA", "1101010")], want
+        assert [r for r in rows if r[5] == "1101010"] == want
+        # a parser change takes effect on old archives without refetching
+        real = source.parse_node
+        source.parse_node = lambda b, level, parent: [r[:2] + (r[2].lower(),) + r[3:] for r in real(b, level, parent)]
+        try:
+            _, rows2 = run(raw, no_fetch)
+        finally:
+            source.parse_node = real
+        assert any(r[1] == "1101010001" and r[2] == "a b" for r in rows2), rows2
+
+def test_resume_bad_kmd_names_region_and_file():
+    with tempfile.TemporaryDirectory() as d:
+        raw = Path(d)
+        run(raw, tree())
+        f = put(raw, "kab", "11", b'[{"kode_bps":"1101","nama_bps":"SIMEULUE","kode_pum":"11.01.99","nama_pum":"X"}]')
+        try:
+            run(raw, no_fetch)
+            assert False, "expected ShapeError"
+        except ShapeError as e:
+            assert "1101" in str(e) and "SIMEULUE" in str(e) and str(f) in str(e), e
+
+def test_corrupt_archive_raises():
+    good = gzip.compress(b"[]")
+    cases = {"garbage": b"not gzip at all", "truncated": good[:-6],
+             "not json": gzip.compress(b"\xff\xfe nope"), "wrong shape": gzip.compress(b'{"a":1}')}
+    for name, content in cases.items():
+        with tempfile.TemporaryDirectory() as d:
+            raw = Path(d)
+            run(raw, tree())
+            f = arch(raw, "kab", "11")
+            f.write_bytes(content)
+            calls = []
+            real = fake_fetch(tree())
+
+            def spy(level, parent):
+                calls.append((level, parent))
+                return real(level, parent)
+
+            try:
+                run(raw, spy)
+                assert False, f"{name}: expected SourceError"
+            except SourceError as e:
+                assert str(f) in str(e), (name, e)
+            assert ("kab", "11") not in calls, name  # raised, did not silently refetch
+            assert f.read_bytes() == content  # and did not overwrite it
+
+def test_zero_village_codes_listed():
+    t = tree(get_villages=lambda k: [] if k in ("1101010", "1201010") else tree()["get_villages"](k))
+    with tempfile.TemporaryDirectory() as d:
+        counts, _ = run(Path(d), t)
+        assert counts["zero_village_kec"] == 2 and counts["zero_village_kec_codes"] == ["1101010", "1201010"], counts
+        counts2, _ = run(Path(d), no_fetch)  # resume reports the same
+        assert counts2["zero_village_kec_codes"] == ["1101010", "1201010"], counts2
+    old = build.MAX_ZERO_CODES
+    build.MAX_ZERO_CODES = 1
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            counts, _ = run(Path(d), t)
+        assert counts["zero_village_kec"] == 2 and counts["zero_village_kec_codes"] == ["1101010"], counts
+    finally:
+        build.MAX_ZERO_CODES = old
 
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

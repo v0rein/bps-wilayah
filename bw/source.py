@@ -109,26 +109,40 @@ def fetch(path: str) -> bytes:
     raise SourceError(f"{path} failed after {len(BACKOFF_S)} retries: {err!r}")
 
 
-def _get(path: str, level: str, parent_bps: str | None) -> list[Row]:
+def _path(level: str, parent_bps: str | None) -> str:
+    if level == "prov":
+        return "provinces?" + urllib.parse.urlencode({"periode_bps": PERIODE_BPS, "periode_pum": PERIODE_KMD})
+    if parent_bps is None:
+        raise ValueError(f"level {level!r} needs a parent")
+    if level == "kab":
+        return f"regencies/{parent_bps}"
+    if level == "kec":
+        return f"districts/{parent_bps}"
+    if level == "desa":
+        return f"villages-by-period-and-district/{PERIODE_BPS}/{PERIODE_KMD}/{parent_bps}"
+    raise ValueError(f"unknown level {level!r}")
+
+def parse_node(raw: bytes, level: str, parent_bps: str | None) -> list[Row]:
+    """Rows from one verbatim response body. Used for fresh fetches and for archive replay."""
     try:
-        payload = json.loads(fetch(path))
-    except ValueError as e:
-        raise ShapeError(f"{path}: not JSON") from e
+        payload = json.loads(raw)
+    except ValueError as e:  # JSONDecodeError and UnicodeDecodeError are both ValueErrors
+        raise ShapeError(f"{level} node {parent_bps!r}: response is not JSON ({e})") from e
     return parse_list(payload, level, parent_bps)
 
+def fetch_node(level: str, parent_bps: str | None) -> tuple[bytes, list[Row]]:
+    """(verbatim response bytes, parsed rows) for the children of one node."""
+    raw = fetch(_path(level, parent_bps))
+    return raw, parse_node(raw, level, parent_bps)
 
 def get_provinces() -> list[Row]:
-    q = urllib.parse.urlencode({"periode_bps": PERIODE_BPS, "periode_pum": PERIODE_KMD})
-    return _get(f"provinces?{q}", "prov", None)
-
+    return fetch_node("prov", None)[1]
 
 def get_regencies(prov_bps: str) -> list[Row]:
-    return _get(f"regencies/{prov_bps}", "kab", prov_bps)
-
+    return fetch_node("kab", prov_bps)[1]
 
 def get_districts(regency_bps: str) -> list[Row]:
-    return _get(f"districts/{regency_bps}", "kec", regency_bps)
-
+    return fetch_node("kec", regency_bps)[1]
 
 def get_villages(district_bps: str) -> list[Row]:
-    return _get(f"villages-by-period-and-district/{PERIODE_BPS}/{PERIODE_KMD}/{district_bps}", "desa", district_bps)
+    return fetch_node("desa", district_bps)[1]
