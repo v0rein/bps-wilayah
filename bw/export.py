@@ -48,13 +48,32 @@ def export(con, out: Path) -> None:
     index = {"updated": updated, "periode_bps": pb, "periode_kmd": pk, "attribution": ATTRIBUTION,
              "counts": {l: got.get(l, 0) for l in LEVELS}, "no_counterpart": no_cp,
              "downloads": {f: _url(f) for f in DOWNLOAD_FILES}}
-    regions = [list(r) for r in con.execute(
-        "SELECT level, kode_bps, nama_bps, kode_kmd, nama_kmd, parent_bps FROM bridge "
-        f"ORDER BY {ORDER}").fetchall()]
+    upper, desa = [], {}
+    for r in con.execute(
+            "SELECT level, kode_bps, nama_bps, kode_kmd, nama_kmd, parent_bps FROM bridge "
+            f"ORDER BY {ORDER}").fetchall():
+        r = list(r)
+        if r[0] == "desa":
+            desa.setdefault(r[1][:2], []).append(r)  # shard key: BPS province = first 2 digits of kode_bps
+        else:
+            upper.append(r)
+    # A Kemendagri province prefix does NOT equal the BPS one everywhere (BPS 94 holds villages whose
+    # kode_kmd starts 91: the Papua split). The page must find a shard by a Kemendagri village code
+    # via `kmd_prov`, never by assuming kode_kmd[:2] is the BPS province.
+    index["shards"] = {
+        p: {"file": f"desa/{p}.json", "rows": len(rows),
+            "kmd_prov": sorted({r[3][:2] for r in rows if r[3]})}
+        for p, rows in sorted(desa.items())}
 
     out = Path(out)
-    out.mkdir(parents=True, exist_ok=True)
-    _write(out / "regions.json", regions)
+    (out / "desa").mkdir(parents=True, exist_ok=True)
+    _write(out / "upper.json", upper)
+    for p, rows in desa.items():
+        _write(out / "desa" / f"{p}.json", rows)
+    for f in (out / "desa").glob("*.json"):  # stale shards from an earlier run
+        if f.stem not in desa:
+            f.unlink()
+    (out / "regions.json").unlink(missing_ok=True)  # pre-shard layout
     _write(out / "index.json", index)  # index last: it only describes files that exist
 
 def export_csv(con, path: Path) -> None:

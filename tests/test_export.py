@@ -20,6 +20,18 @@ ROWS = [  # deliberately out of order; one NULL counterpart; one name with comma
     ("prov", "11", "ACEH", "11", "Aceh", None, "2025_1", "2025", "2026-12-01", "2026-12-02"),
 ]
 
+def _r(level, bps, kmd, parent):
+    return (level, bps, "N" + bps, kmd, None if kmd is None else "n" + kmd, parent, "2025_1", "2025", "2026-12-01", "2026-12-02")
+
+MULTI = [  # BPS 94 holds a village whose Kemendagri code starts 91 (Papua remap) and one with NULL kmd
+    _r("prov", "11", "11", None), _r("prov", "12", "12", None), _r("prov", "94", "94", None),
+    _r("kab", "1101", "1101", "11"), _r("kec", "1101010", "1101010", "1101"),
+    _r("desa", "1101010001", "1101010001", "1101010"), _r("desa", "1101010002", "1101010002", "1101010"),
+    _r("desa", "1201010001", None, "1201010"),
+    _r("desa", "9401010001", "9101010001", "9401010"), _r("desa", "9401010002", "9401010002", "9401010"),
+    _r("desa", "9401010003", None, "9401010"),
+]
+
 def fresh(rows=ROWS):
     con = duckdb.connect(":memory:")
     con.execute(TABLES["bridge"])
@@ -52,24 +64,82 @@ def test_index_counts_and_period():
         assert set(i["downloads"]) == {"bridge.parquet", "bridge.csv", "run_log.parquet"}
         assert i["downloads"]["bridge.csv"] == "https://github.com/v0rein/bps-wilayah/releases/download/data/bridge.csv"
 
-def test_regions_json_compact_and_valid():
+def test_upper_compact_and_valid():
     tmp, out = run()
     with tmp:
-        text = (out / "regions.json").read_text(encoding="utf-8")
-        # the only ", " allowed is inside the one name that contains it
-        assert text.replace('KEBON, \\"BARU\\"', "").count(", ") == 0 and ": " not in text
+        text = (out / "upper.json").read_text(encoding="utf-8")
+        assert ", " not in text and ": " not in text
         assert "\\u" not in text  # ensure_ascii=False
         rows = json.loads(text)
-        assert len(rows) == 5 and all(len(r) == 6 for r in rows)
+        assert len(rows) == 4 and all(len(r) == 6 for r in rows)
         tebet = next(r for r in rows if r[1] == "3174091")
         assert tebet == ["kec", "3174091", "TEBET", None, None, "3174"], tebet
         assert "null" in text
 
-def test_regions_ordered():
+def test_desa_compact_and_valid():
     tmp, out = run()
     with tmp:
-        keys = [(r[0], r[1]) for r in load(out, "regions.json")]
-        assert keys == [("prov", "11"), ("prov", "31"), ("kab", "3174"), ("kec", "3174091"), ("desa", "3174091006")], keys
+        text = (out / "desa" / "31.json").read_text(encoding="utf-8")
+        # the only ", " allowed is inside the one name that contains it
+        assert text.replace('KEBON, \\"BARU\\"', "").count(", ") == 0 and ": " not in text
+        assert "\\u" not in text
+        assert json.loads(text) == [["desa", "3174091006", 'KEBON, "BARU"', "3174091006", "Kebon Baru", "3174091"]]
+
+def test_upper_ordered():
+    tmp, out = run()
+    with tmp:
+        keys = [(r[0], r[1]) for r in load(out, "upper.json")]
+        assert keys == [("prov", "11"), ("prov", "31"), ("kab", "3174"), ("kec", "3174091")], keys
+
+def test_upper_has_no_villages():
+    tmp, out = run(MULTI)
+    with tmp:
+        rows = load(out, "upper.json")
+        assert rows and {r[0] for r in rows} <= {"prov", "kab", "kec"}, {r[0] for r in rows}
+
+def test_desa_sharded_by_bps_prov():
+    tmp, out = run(MULTI)
+    with tmp:
+        seen = []
+        for f in sorted((out / "desa").glob("*.json")):
+            rows = json.loads(f.read_text(encoding="utf-8"))
+            assert rows and all(r[0] == "desa" and r[1].startswith(f.stem) for r in rows), f.name
+            seen += [r[1] for r in rows]
+        assert sorted(seen) == sorted(r[1] for r in MULTI if r[0] == "desa")  # each village exactly once
+        shards = load(out, "index.json")["shards"]
+        assert sum(s["rows"] for s in shards.values()) == load(out, "index.json")["counts"]["desa"]
+
+def test_index_shards_match_files():
+    tmp, out = run(MULTI)
+    with tmp:
+        shards = load(out, "index.json")["shards"]
+        assert set(shards) == {"11", "12", "94"}, set(shards)
+        for p, s in shards.items():
+            assert s["file"] == f"desa/{p}.json" and (out / s["file"]).is_file()
+            assert s["rows"] == len(load(out, s["file"]))
+        assert {f.name for f in (out / "desa").iterdir()} == {Path(s["file"]).name for s in shards.values()}
+
+def test_kmd_prov_handles_papua_remap():
+    tmp, out = run(MULTI)
+    with tmp:
+        shards = load(out, "index.json")["shards"]
+        assert shards["94"]["kmd_prov"] == ["91", "94"], shards["94"]  # NULL kode_kmd village excluded
+        assert shards["11"]["kmd_prov"] == ["11"]
+        assert shards["12"]["kmd_prov"] == []  # only NULL kode_kmd
+
+def test_stale_shard_removed():
+    tmp, out = run(MULTI)
+    with tmp:
+        assert (out / "desa" / "12.json").is_file()
+        export(fresh([r for r in MULTI if r[1][:2] != "12"]), out)
+        assert not (out / "desa" / "12.json").exists()
+        assert "12" not in load(out, "index.json")["shards"]
+        assert (out / "desa" / "11.json").is_file()
+
+def test_no_regions_json():
+    tmp, out = run()
+    with tmp:
+        assert not (out / "regions.json").exists()
 
 def test_export_requires_bridge():
     with tempfile.TemporaryDirectory() as d:
@@ -103,7 +173,7 @@ def test_atomic_no_tmp_left():
     tmp, out = run()
     with tmp:
         export_csv(fresh(), out / "bridge.csv")
-        assert sorted(p.name for p in out.iterdir()) == ["bridge.csv", "index.json", "regions.json"]
+        assert sorted(p.name for p in out.iterdir()) == ["bridge.csv", "desa", "index.json", "upper.json"]
 
 def test_main_missing_parquet_exits_nonzero():
     with tempfile.TemporaryDirectory() as d:
