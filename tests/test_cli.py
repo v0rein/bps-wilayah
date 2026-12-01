@@ -1,0 +1,140 @@
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from bw import cli
+from bw.source import SourceError
+from bw.store import open_state
+from test_build import N_NODES, all_rows, fake_fetch, no_fetch, patched, tree
+
+def dirs(d):
+    return Path(d) / "state", Path(d) / "raw"
+
+def go(kind, d, t):
+    s, r = dirs(d)
+    with patched(t if callable(t) else fake_fetch(t)):
+        return cli.run(kind, s, r)
+
+def statuses(d):
+    return [r[0] for r in open_state(dirs(d)[0]).execute("SELECT status FROM run_log ORDER BY started_at").fetchall()]
+
+def bridge_bytes(d):
+    return (dirs(d)[0] / "bridge.parquet").read_bytes()
+
+class Patch:
+    def __init__(self, **kw):
+        self.kw, self.old = kw, {}
+    def __enter__(self):
+        for k, v in self.kw.items():
+            self.old[k] = getattr(cli, k)
+            setattr(cli, k, v)
+    def __exit__(self, *a):
+        for k, v in self.old.items():
+            setattr(cli, k, v)
+
+def test_backfill_happy():
+    with tempfile.TemporaryDirectory() as d:
+        assert go("backfill", d, tree()) == 0
+        s = dirs(d)[0]
+        assert (s / "bridge.parquet").exists() and (s / "run_log.parquet").exists()
+        con = open_state(s)
+        assert con.execute("SELECT count(*) FROM bridge").fetchone()[0] == len(all_rows()) == 17
+        assert statuses(d) == ["ok"]
+
+def test_refresh_only_upper_levels():
+    with tempfile.TemporaryDirectory() as d:
+        assert go("backfill", d, tree()) == 0
+        calls = []
+        real = fake_fetch(tree())
+
+        def spy(level, parent):
+            calls.append(level)
+            if level == "desa":
+                raise AssertionError("refresh fetched villages")
+            return real(level, parent)
+
+        assert go("refresh", d, spy) == 0
+        assert sorted(set(calls)) == ["kab", "kec", "prov"], calls
+        assert len(calls) == N_NODES - 4, calls  # root + 2 prov + 3 kab nodes; no kec-parent (village) fetches
+        assert open_state(dirs(d)[0]).execute("SELECT count(*) FROM bridge").fetchone()[0] == 17  # villages kept
+        assert statuses(d) == ["ok", "ok"]
+
+def test_check_failure_keeps_bridge():
+    with tempfile.TemporaryDirectory() as d:
+        assert go("backfill", d, tree()) == 0
+        before = bridge_bytes(d)
+        with Patch(check=lambda con: ["FAIL forced", "INFO fine"]):
+            assert go("backfill", d, no_fetch) == 1
+        assert bridge_bytes(d) == before
+        assert statuses(d) == ["ok", "check_failed"]
+
+def test_source_failure_keeps_bridge():
+    with tempfile.TemporaryDirectory() as d:
+        assert go("backfill", d, tree()) == 0
+        before = bridge_bytes(d)
+
+        def down(p):
+            raise SourceError("net down")
+
+        assert go("refresh", d, tree(get_regencies=down)) == 2  # refresh refetches, so the dead source is hit
+        assert bridge_bytes(d) == before
+        assert statuses(d) == ["ok", "source_failed"]
+
+def test_unexpected_error_exits_2():
+    with tempfile.TemporaryDirectory() as d:
+        assert go("backfill", d, tree()) == 0
+        before = bridge_bytes(d)
+
+        def bad(*a):
+            raise ValueError("boom")
+
+        with Patch(merge=bad):
+            assert go("backfill", d, no_fetch) == 2
+        assert bridge_bytes(d) == before
+        assert statuses(d) == ["ok", "error"]
+
+def test_refuse_empty():
+    with tempfile.TemporaryDirectory() as d:
+        assert go("backfill", d, tree(get_provinces=lambda: [])) == 2  # walk itself rejects zero provinces
+        assert not (dirs(d)[0] / "bridge.parquet").exists()
+        assert statuses(d) == ["source_failed"]
+
+def test_refuse_empty_guard():
+    # walk cannot return all-zero counts today (zero provinces raises); the guard covers an all-skipped resume
+    zero = {"prov": 0, "kab": 0, "kec": 0, "desa": 0, "skipped": 5, "zero_village_kec": 0, "zero_village_kec_codes": []}
+    with tempfile.TemporaryDirectory() as d:
+        with Patch(walk=lambda *a, **k: zero):
+            assert go("backfill", d, no_fetch) == 2
+        assert not (dirs(d)[0] / "bridge.parquet").exists()
+
+def test_resume_backfill():
+    with tempfile.TemporaryDirectory() as d:
+        assert go("backfill", d, tree()) == 0
+        assert go("backfill", d, no_fetch) == 0  # everything archived: nothing refetched
+        assert statuses(d) == ["ok", "ok"]
+
+def test_ok_stats_carry_info():
+    with tempfile.TemporaryDirectory() as d:
+        with Patch(check=lambda con: ["INFO reverse duplicate: x"]):
+            assert go("backfill", d, tree()) == 0
+        st = json.loads(open_state(dirs(d)[0]).execute("SELECT stats FROM run_log").fetchone()[0])
+        assert st["info"] == ["INFO reverse duplicate: x"] and st["new"] == 17 and st["desa"] == 8, st
+
+def main():
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    failed = 0
+    for t in tests:
+        try:
+            t()
+            print("PASS", t.__name__)
+        except Exception as e:
+            failed += 1
+            print("FAIL", t.__name__, repr(e))
+    print(f"{len(tests) - failed}/{len(tests)} passed")
+    sys.exit(1 if failed else 0)
+
+if __name__ == "__main__":
+    main()

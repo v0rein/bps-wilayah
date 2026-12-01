@@ -71,10 +71,10 @@ def patched(fn):
     finally:
         source.fetch_node = old
 
-def run(raw, t):
+def run(raw, t, **kw):
     got = []
     with patched(t if callable(t) else fake_fetch(t)):
-        counts = build.walk(raw, T1, got.append)
+        counts = build.walk(raw, T1, got.append, **kw)
     return counts, [r for batch in got for r in batch]
 
 def no_fetch(level, parent):
@@ -318,6 +318,36 @@ def test_zero_village_codes_listed():
         assert counts["zero_village_kec"] == 2 and counts["zero_village_kec_codes"] == ["1101010"], counts
     finally:
         build.MAX_ZERO_CODES = old
+
+def test_walk_max_level_kec():
+    with tempfile.TemporaryDirectory() as d:
+        counts, rows = run(Path(d), tree(get_villages=boom), max_level="kec")
+        assert (counts["prov"], counts["kab"], counts["kec"], counts["desa"]) == (2, 3, 4, 0), counts
+        assert {r[0] for r in rows} == {"prov", "kab", "kec"}
+        assert not (Path(d) / source.PERIODE_BPS / "desa").exists()
+
+def test_walk_refetch_ignores_archive():
+    with tempfile.TemporaryDirectory() as d:
+        raw = Path(d)
+        run(raw, tree())
+        calls = []
+        real = fake_fetch(tree())
+
+        def spy(level, parent):
+            calls.append(level)
+            return real(level, parent)
+
+        got = []
+        with patched(spy):
+            counts = build.walk(raw, T1, got.append, refetch=True)
+        assert len(calls) == N_NODES and counts["skipped"] == 0, (len(calls), counts)
+        # swapped body is replaced by the fresh fetch
+        put(raw, "kab", "11", b'[{"kode_bps":"1101","nama_bps":"OLD","kode_pum":"11.01"}]')
+        with patched(real):
+            build.walk(raw, T1, lambda r: None, refetch=True)
+        with gzip.open(arch(raw, "kab", "11"), "rb") as fh:
+            assert b"OLD" not in fh.read()
+        assert not list(raw.rglob("*.tmp"))
 
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

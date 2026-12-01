@@ -99,6 +99,17 @@ def log_run(con, started_at: datetime, status: str, stats: dict) -> None:
                 [uuid.uuid4().hex, started_at, status, json.dumps(stats)])
 
 
+def save_run_log(con, state_dir: Path) -> None:
+    """Write only run_log.parquet (atomic). Failure paths use this so a bad run never touches bridge.parquet."""
+    state_dir = Path(state_dir)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    tmp = state_dir / "run_log.parquet.tmp"
+    try:
+        con.execute(f"COPY (SELECT * FROM run_log) TO '{_sql_path(tmp)}' (FORMAT parquet, COMPRESSION zstd)")
+        os.replace(tmp, state_dir / "run_log.parquet")
+    finally:
+        tmp.unlink(missing_ok=True)
+
 def save_state(con, state_dir: Path) -> None:
     # ponytail: all .tmp files are written before any replace, so a COPY failure changes nothing.
     # The replaces are per-file atomic but not atomic as a set (needs a journal/manifest).

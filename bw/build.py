@@ -13,6 +13,7 @@ ZERO_OK_LEVELS = {"kec"}
 MAX_ZERO_CODES = 200  # bounds the stored list; the count stays exact
 
 _CHILD = {None: "prov", "prov": "kab", "kab": "kec", "kec": "desa"}
+_ORDER = {"prov": 0, "kab": 1, "kec": 2, "desa": 3}
 
 
 def _read_archive(f: Path, level: str, parent) -> list[Row]:
@@ -27,8 +28,8 @@ def _read_archive(f: Path, level: str, parent) -> list[Row]:
     except ShapeError as e:
         raise ShapeError(f"archive {f}: {e}") from e
 
-def _node(raw_dir: Path, parent_level, key: str, counts: dict, on_rows) -> list[Row]:
-    """Children of one node: from the archive if present, else fetched, checked, then archived.
+def _node(raw_dir: Path, parent_level, key: str, counts: dict, on_rows, refetch: bool = False) -> list[Row]:
+    """Children of one node: from the archive if present (unless refetch), else fetched, checked, then archived.
 
     key = code of the parent whose children these are ("_root" for provinces).
     The archive holds BPS's response body verbatim (gzipped); rows are always parsed from it,
@@ -38,7 +39,7 @@ def _node(raw_dir: Path, parent_level, key: str, counts: dict, on_rows) -> list[
     parent = None if key == "_root" else key
     f = raw_dir / source.PERIODE_BPS / level / f"{key}.json.gz"
     ok_empty = parent_level in ZERO_OK_LEVELS
-    if f.exists():
+    if f.exists() and not refetch:
         rows = _read_archive(f, level, parent)
         if not rows and not ok_empty:
             raise ShapeError(f"corrupt archive {f}: zero {level} rows")
@@ -62,21 +63,32 @@ def _node(raw_dir: Path, parent_level, key: str, counts: dict, on_rows) -> list[
     counts[level] += len(rows)
     return rows
 
-def walk(raw_dir: Path, fetched_at, on_rows) -> dict:
+def walk(raw_dir: Path, fetched_at, on_rows, max_level: str = "desa", refetch: bool = False) -> dict:
     """prov -> kab -> kec -> desa. on_rows(rows) once per node, whether fetched or read from the archive.
 
+    max_level: deepest level fetched; "kec" never touches villages.
+    refetch: ignore existing archives, fetch fresh and re-archive (drift detection).
     Returns counts per level plus skipped (nodes read from the archive), zero_village_kec and
     zero_village_kec_codes (first 200 codes, for review: an empty answer may be transient).
     fetched_at is unused here: rows carry no timestamp, the caller stamps them in merge.
     """
+    if max_level not in _ORDER:
+        raise ValueError(f"unknown max_level {max_level!r}")
     raw_dir = Path(raw_dir)
     counts = {"prov": 0, "kab": 0, "kec": 0, "desa": 0, "skipped": 0, "zero_village_kec": 0,
               "zero_village_kec_codes": []}
-    for prov in _node(raw_dir, None, "_root", counts, on_rows):
+
+    def below(parent_level, key):
+        rows = _node(raw_dir, parent_level, key, counts, on_rows, refetch)
+        lvl = _CHILD[parent_level]
+        if lvl != max_level:
+            for r in rows:
+                below(lvl, r[1])
+
+    for prov in _node(raw_dir, None, "_root", counts, on_rows, refetch):
         p = prov[1]
         before = dict(counts)
-        for kab in _node(raw_dir, "prov", p, counts, on_rows):
-            for kec in _node(raw_dir, "kab", kab[1], counts, on_rows):
-                _node(raw_dir, "kec", kec[1], counts, on_rows)
+        if max_level != "prov":
+            below("prov", p)
         print(f"prov {p} {prov[2]}: " + " ".join(f"{k}={counts[k] - before[k]}" for k in ("kab", "kec", "desa")), flush=True)
     return counts

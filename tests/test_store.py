@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from bw import store
-from bw.store import log_run, merge, open_state, save_state
+from bw.store import log_run, merge, open_state, save_run_log, save_state
 
 T1 = datetime(2026, 12, 2, 10, 0, 0)
 T2 = datetime(2026, 12, 3, 10, 0, 0)
@@ -138,6 +138,24 @@ def test_rollback_on_error():
         assert con.execute("SELECT max(last_seen) FROM bridge").fetchone()[0] == last
         assert merge(con, ROWS, T2) == {"new": 0, "changed": 0}  # no txn left open
 
+
+def test_save_run_log_only():
+    with tempfile.TemporaryDirectory() as d:
+        sd = Path(d)
+        con = open_state(sd)
+        merge(con, ROWS, T1)
+        log_run(con, T1, "ok", {"a": 1})
+        save_state(con, sd)
+        bridge_bytes = (sd / "bridge.parquet").read_bytes()
+        con2 = open_state(sd)
+        merge(con2, ROWS + [("kab", "3172", "NEW", None, None, "31")], T2)  # in-memory only
+        log_run(con2, T2, "check_failed", {"b": 2})
+        save_run_log(con2, sd)
+        assert (sd / "bridge.parquet").read_bytes() == bridge_bytes
+        con3 = open_state(sd)
+        assert [r[0] for r in con3.execute("SELECT status FROM run_log ORDER BY started_at").fetchall()] == ["ok", "check_failed"]
+        assert con3.execute("SELECT count(*) FROM bridge").fetchone()[0] == 3
+        assert not list(sd.glob("*.tmp"))
 
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
