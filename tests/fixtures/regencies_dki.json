@@ -1,0 +1,9 @@
+[
+ {"kode_bps": "3101", "nama_bps": "KAB. ADM. KEP. SERIBU", "kode_pum": "31.01", "nama_pum": "KABUPATEN ADMINISTRASI KEPULAUAN SERIBU", "level": "kab"},
+ {"kode_bps": "3171", "nama_bps": "KOTA ADM. JAKARTA SELATAN", "kode_pum": "31.74", "nama_pum": "KOTA ADMINISTRASI JAKARTA SELATAN", "level": "kab"},
+ {"kode_bps": "3172", "nama_bps": "KOTA ADM. JAKARTA TIMUR", "kode_pum": "31.75", "nama_pum": "KOTA ADMINISTRASI JAKARTA TIMUR", "level": "kab"},
+ {"kode_bps": "3173", "nama_bps": "KOTA ADM. JAKARTA PUSAT", "kode_pum": "31.71", "nama_pum": "KOTA ADMINISTRASI JAKARTA PUSAT", "level": "kab"},
+ {"kode_bps": "3174", "nama_bps": "KOTA ADM. JAKARTA BARAT", "kode_pum": "31.73", "nama_pum": "KOTA ADMINISTRASI JAKARTA BARAT", "level": "kab"},
+ {"kode_bps": "3175", "nama_bps": "KOTA ADM. JAKARTA UTARA", "kode_pum": "31.72", "nama_pum": "KOTA ADMINISTRASI JAKARTA UTARA", "level": "kab"},
+ {"kode_bps": "3199", "nama_bps": "KOTA SINTETIS TANPA PASANGAN", "kode_pum": "", "nama_pum": "", "level": "kab"}
+]
