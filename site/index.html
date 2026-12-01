@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="id" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Padanan kode wilayah BPS dan Kemendagri</title>
+<meta name="description" content="Cari padanan kode wilayah BPS dan Kemendagri: 92.767 wilayah dari provinsi sampai desa. Satu kode, dua sistem, bisa menunjuk wilayah yang berbeda.">
+<script>
+/* Set theme before first paint. Stored choice wins, else system preference. */
+(function () {
+  var t = null;
+  try { t = localStorage.getItem('bw-theme'); } catch (e) {}
+  if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  document.documentElement.dataset.theme = t;
+})();
+</script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#q">Lewati ke pencarian</a>
+
+<div id="mode-banner" class="mode-banner" role="note" hidden>
+  Mode contoh: ini data sampel lokal, bukan data terbaru. Hapus <code>?data=sample</code> dari alamat untuk melihat data sebenarnya.
+</div>
+
+<header class="top">
+  <div class="top-main rise" style="--i:0">
+    <p class="kicker">BPS &harr; Kemendagri &middot; kode wilayah</p>
+    <h1>Satu kode, dua sistem</h1>
+    <p class="lede">BPS <b>3171</b> adalah Jakarta Selatan. Kemendagri <b>3171</b> adalah Jakarta Pusat. Menggabungkan data pemerintah dengan kode yang salah sistem tidak memberi galat, hanya wilayah yang keliru. Ketik satu kode atau nama, salin padanannya.</p>
+  </div>
+  <div class="top-side rise" style="--i:1">
+    <div class="stamp" id="stamp" hidden>
+      <span class="stamp-label">Data per</span>
+      <time id="updated"></time>
+      <span id="periode" class="periode"></span>
+      <span id="stale" class="stale" hidden></span>
+    </div>
+    <button type="button" id="theme" class="btn ghost" aria-pressed="false">Mode gelap</button>
+  </div>
+</header>
+
+<main id="main">
+  <noscript><p class="alert">Halaman ini membutuhkan JavaScript untuk mencari. Data mentah tersedia di tautan unduhan di bagian bawah.</p></noscript>
+
+  <form id="search" class="search rise" style="--i:2" role="search" autocomplete="off">
+    <label for="q" class="label">Kode atau nama wilayah</label>
+    <div class="qrow">
+      <input id="q" name="q" type="search" enterkeyhint="search" autocapitalize="off" spellcheck="false" aria-describedby="hint" placeholder="3171, 31.74.09.1006, klaten" disabled>
+      <button type="submit" class="btn primary" disabled>Cari</button>
+    </div>
+    <p id="hint" class="hint">Kode: 2, 4, 6, 7 atau 10 digit, titik boleh. BPS memakai 2, 4, 7, 10; Kemendagri memakai 2, 4, 6, 10. Nama: minimal 3 huruf.</p>
+    <div class="scope">
+      <label for="scope" class="label">Cari juga desa di</label>
+      <select id="scope" disabled><option value="">Tidak mencari desa</option></select>
+    </div>
+    <p class="hint">Nama desa hanya dicari di provinsi yang Anda pilih; memilihnya memuat satu berkas, bukan semuanya. Pencarian kode desa memuat berkas yang sesuai otomatis.</p>
+    <p class="examples">Coba:
+      <button type="button" class="btn ghost ex" data-q="3171" disabled>3171</button>
+      <button type="button" class="btn ghost ex" data-q="9419" disabled>9419</button>
+      <button type="button" class="btn ghost ex" data-q="klaten" disabled>klaten</button>
+    </p>
+  </form>
+
+  <div id="alert" class="alert" role="alert" hidden></div>
+  <p id="status" class="status" role="status" aria-live="polite" aria-atomic="true">Memuat data&hellip;</p>
+  <div id="results"></div>
+  <p id="copy-status" class="sr" role="status" aria-live="polite" aria-atomic="true"></p>
+</main>
+
+<footer class="foot">
+  <p id="attribution" class="attribution" hidden></p>
+  <p id="counts" class="muted" hidden></p>
+  <div class="dl">
+    <h2>Unduh data</h2>
+    <ul id="downloads">
+      <li><a href="https://github.com/v0rein/bps-wilayah/releases/tag/data" rel="noopener">Semua berkas unduhan (GitHub Releases)</a></li>
+    </ul>
+  </div>
+  <p class="note">Sebagian wilayah diperbaiki dari cacat pada sumber BPS, dan sebagian desa punya padanan yang saling bertentangan sehingga dikesampingkan. Rinciannya ada di <a href="https://github.com/v0rein/bps-wilayah#what-the-numbers-mean" rel="noopener">README, bagian &ldquo;What the numbers mean&rdquo;</a>. Halaman ini bukan produk resmi BPS atau Kemendagri.</p>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>
