@@ -109,7 +109,8 @@ def test_walk_full():
     with tempfile.TemporaryDirectory() as d:
         counts, rows = run(Path(d), tree())
         assert counts == {"prov": 2, "kab": 3, "kec": 4, "desa": 8, "skipped": 0, "zero_village_kec": 0,
-                      "zero_village_kec_codes": [], "no_counterpart": 8, "no_counterpart_detail": []}, counts
+                      "zero_village_kec_codes": [], "no_counterpart": 8, "no_counterpart_detail": [],
+                      "conflicts": 0, "conflicts_detail": [], "duplicate_rows": 0}, counts
         assert len(rows) == 17 and len({(r[0], r[1]) for r in rows}) == 17  # every row exactly once
         for r in rows:
             if r[0] == "desa":
@@ -552,6 +553,86 @@ def test_zero_placeholder_counted_not_repaired():
     with tempfile.TemporaryDirectory() as d:  # a plain empty string is NULL and counted, but not "detail"
         counts, rows = run(Path(d), zero_tree(kab_raw="", desa_raw=""))
         assert counts["no_counterpart"] == 2 and counts["no_counterpart_detail"] == [], counts
+
+# --- conflicting / repeated duplicate codes ----------------------------------------------------------
+
+def dup_tree(extra=(), n_desa=0, repeat=None):
+    """prov 11 -> kab 1107 -> kec 1107080 -> desa. The village body holds `extra` raw items (kode_bps,
+    kode_pum, nama_pum) on top of n_desa distinct plain villages, so tests set the conflict fraction."""
+    def d(code, pum, nama_pum, nama="BLANG GEUNANG"):
+        return {"kode_bps": code, "nama_bps": nama, "kode_pum": pum, "nama_pum": nama_pum}
+    plain = [d(f"{2000000000 + i:010d}", f"11.05.02.{2100 + i}", f"P{i}", f"V{i}")
+             for i in range(n_desa)]
+    bodies = {("prov", None): [{"kode_bps": "11", "nama_bps": "ACEH", "kode_pum": "11", "nama_pum": "ACEH"}],
+              ("kab", "11"): [{"kode_bps": "1107", "nama_bps": "K", "kode_pum": "11.05", "nama_pum": "K"}],
+              ("kec", "1107"): [{"kode_bps": "1107080", "nama_bps": "KEC", "kode_pum": "11.05.02", "nama_pum": "KEC"}],
+              ("desa", "1107080"): plain + [d(*e) for e in extra]}
+
+    def fetch_node(level, parent):
+        raw = json.dumps(bodies[(level, parent)]).encode()
+        return raw, source.parse_node(raw, level, parent)
+    return fetch_node
+
+CONFLICT = (("1107080042", "11.05.02.2021", "BLANG GEUNANG"), ("1107080042", "11.05.02.2062", "BATU JAYA"))
+
+def test_conflict_counted_and_detailed():
+    with tempfile.TemporaryDirectory() as d:
+        counts, rows = run(Path(d), dup_tree(CONFLICT, n_desa=300))
+        assert counts["conflicts"] == 1 and counts["duplicate_rows"] == 0, counts
+        assert counts["conflicts_detail"] == [{"level": "desa", "kode_bps": "1107080042", "nama_bps": "BLANG GEUNANG",
+                                               "candidates": ["11.05.02.2021", "11.05.02.2062"]}], counts
+        assert counts["desa"] == 301 and "conflicts_by_level" not in counts, counts
+        mine = [r for r in rows if r[1] == "1107080042"]
+        assert mine == [("desa", "1107080042", "BLANG GEUNANG", None, None, "1107080")], mine  # once, unmapped
+        assert len({(r[0], r[1]) for r in rows}) == len(rows)
+        assert counts["no_counterpart"] == 1, counts  # published as a counterpart-less row
+
+def test_conflict_threshold_fails():
+    many = [(f"11070801{i:02d}", c, n) for i in range(2) for c, n in (("11.05.02.2021", "A"), ("11.05.02.2062", "B"))]
+    with tempfile.TemporaryDirectory() as d:
+        try:  # 2 conflicts in 100 villages = 2%
+            run(Path(d), dup_tree(many, n_desa=98))
+            assert False, "expected SourceError"
+        except SourceError as e:
+            m = str(e)
+            assert "desa" in m and "2" in m and "2.0000%" in m and "0.50%" in m, m
+    old = build.CONFLICT_MAX_FRACTION
+    build.CONFLICT_MAX_FRACTION = 0.5
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            counts, _ = run(Path(d), dup_tree(many, n_desa=98))
+        assert counts["conflicts"] == 2, counts
+    finally:
+        build.CONFLICT_MAX_FRACTION = old
+
+def test_conflict_under_threshold_ok():
+    with tempfile.TemporaryDirectory() as d:
+        counts, rows = run(Path(d), dup_tree(CONFLICT, n_desa=999))  # 1 / 1000 = 0.1% < 0.5%
+        assert counts["conflicts"] == 1 and counts["desa"] == 1000, counts
+        assert len(rows) == 1 + 1 + 1 + 1000
+
+def test_conflict_on_resume():
+    with tempfile.TemporaryDirectory() as d:
+        raw = Path(d)
+        c1, rows1 = run(raw, dup_tree(CONFLICT, n_desa=300))
+        c2, rows2 = run(raw, no_fetch)
+        assert c2["skipped"] > 0 and c2["conflicts"] == 1, c2
+        assert c2["conflicts_detail"] == c1["conflicts_detail"] and c2["duplicate_rows"] == 0
+        assert sorted(rows2) == sorted(rows1)
+        with gzip.open(arch(raw, "desa", "1107080"), "rb") as fh:  # archive stays verbatim: both candidates
+            body = fh.read()
+        assert b"11.05.02.2021" in body and b"11.05.02.2062" in body
+
+def test_identical_duplicate_not_a_conflict():
+    same = (("1107080042", "11.05.02.2021", "BLANG GEUNANG"),) * 2
+    with tempfile.TemporaryDirectory() as d:
+        counts, rows = run(Path(d), dup_tree(same, n_desa=10))
+        assert counts["conflicts"] == 0 and counts["conflicts_detail"] == [], counts
+        assert counts["duplicate_rows"] == 1 and counts["desa"] == 11, counts
+        mine = [r for r in rows if r[1] == "1107080042"]
+        assert mine == [("desa", "1107080042", "BLANG GEUNANG", "1105022021", "BLANG GEUNANG", "1107080")], mine
+        c2, _ = run(Path(d), no_fetch)  # resume reports the same
+        assert c2["duplicate_rows"] == 1 and c2["conflicts"] == 0, c2
 
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

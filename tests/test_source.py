@@ -277,6 +277,48 @@ def test_names_are_single_line():
     assert not any(c in (row[2] + (row[4] or "")) for c in "\n\r\t")
 
 
+def _desa_body(*items):
+    return json.dumps([{"kode_bps": k, "nama_bps": n, "kode_pum": c, "nama_pum": p} for k, n, c, p in items]).encode()
+
+A = ("1107080042", "BLANG GEUNANG", "11.05.02.2021", "BLANG GEUNANG")
+B = ("1107080042", "BLANG GEUNANG", "11.05.02.2062", "BATU JAYA")
+
+def test_conflicting_duplicate_yields_one_null_row():
+    raw = _desa_body(("1107080041", "OTHER", "11.05.02.2020", "OTHER"), A, B)
+    rows = source.parse_node(raw, "desa", "1107080")
+    mine = [r for r in rows if r[1] == "1107080042"]
+    assert mine == [("desa", "1107080042", "BLANG GEUNANG", None, None, "1107080")], mine
+    assert mine[0][3] is None and mine[0][4] is None
+    assert len(rows) == 2 and rows[0][3] == "1105022020"  # the plain neighbour is untouched
+    assert source.conflicts(raw, "desa") == {"1107080042": ["11.05.02.2021", "11.05.02.2062"]}
+    assert source.duplicate_rows(raw, "desa") == 0
+    assert source.parse_node(_desa_body(B, A), "desa", "1107080")[0][3] is None  # order does not matter
+    # a conflict with an empty copy: BPS still gave two answers
+    assert source.conflicts(_desa_body(A, ("1107080042", "BLANG GEUNANG", "", "")), "desa") == {
+        "1107080042": ["11.05.02.2021", ""]}
+    raises_shape(source.parse_node, _desa_body(A, ("1107080042", "BLANG GEUNANG", "11.05.02", "X")), "desa", "1107080")  # malformed copy
+
+def test_identical_duplicate_dedupes():
+    raw = _desa_body(A, A)
+    rows = source.parse_node(raw, "desa", "1107080")
+    assert rows == [("desa", "1107080042", "BLANG GEUNANG", "1105022021", "BLANG GEUNANG", "1107080")], rows
+    assert source.conflicts(raw, "desa") == {}
+    assert source.duplicate_rows(raw, "desa") == 1
+    assert source.duplicate_rows(_desa_body(A, A, A), "desa") == 2
+    # same code, different names: unexplained, never guessed
+    raises_shape(source.parse_node, _desa_body(A, ("1107080042", "BLANG GEUNANG", "11.05.02.2021", "OTHER")), "desa", "1107080")
+
+def test_parse_list_never_returns_duplicate_keys():
+    raw = _desa_body(A, B, A, ("1107080050", "X", "11.05.02.2050", "X"), ("1107080050", "X", "11.05.02.2050", "X"),
+                     ("1107080060", "Y", "0", "0"), ("1107080060", "Y", "11.05.02.2060", "Y"),
+                     ("1107080070", "Z", "", ""), ("1107080070", "Z", "0", "0"))
+    rows = source.parse_node(raw, "desa", "1107080")
+    keys = [(r[0], r[1]) for r in rows]
+    assert len(keys) == len(set(keys)) == 4, keys
+    assert set(source.conflicts(raw, "desa")) == {"1107080042", "1107080060", "1107080070"}
+    assert source.duplicate_rows(raw, "desa") == 1  # only 1107080050; a conflicted code is not a repeat
+    assert [r[3] for r in rows if r[1] == "1107080050"] == ["1105022050"]
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

@@ -178,6 +178,19 @@ def test_refresh_no_phantom_changes():
         assert [s["changed"] for s in sts] == [0, 0, 0], sts
         assert sts[1]["kind"] == "refresh" and sts[1]["repaired"] == 1 and sts[1]["new"] == 0, sts[1]
 
+def test_conflicts_in_stats():
+    from test_build import CONFLICT, dup_tree
+    with tempfile.TemporaryDirectory() as d:
+        assert go("backfill", d, dup_tree(CONFLICT, n_desa=300)) == 0
+        con = open_state(dirs(d)[0])
+        st = json.loads(con.execute("SELECT stats FROM run_log").fetchone()[0])
+        assert st["conflicts"] == 1 and st["duplicate_rows"] == 0, st
+        assert st["conflicts_detail"] == [{"level": "desa", "kode_bps": "1107080042", "nama_bps": "BLANG GEUNANG",
+                                           "candidates": ["11.05.02.2021", "11.05.02.2062"]}], st
+        assert con.execute("SELECT kode_kmd, nama_kmd, nama_bps FROM bridge WHERE kode_bps='1107080042'").fetchall() == [
+            (None, None, "BLANG GEUNANG")]  # published, unmapped
+        assert statuses(d) == ["ok"]
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

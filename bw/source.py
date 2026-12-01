@@ -79,13 +79,22 @@ def _text(item: dict, key: str) -> str:
     return _clean(v)
 
 
-def parse_list(payload, level: str, parent_bps: str | None, tolerate_short_tail: bool = False) -> list[Row]:
+def _scan(payload, level: str, parent_bps: str | None, tolerate_short_tail: bool = False):
+    """(rows, conflicts, repeats). One row per kode_bps, in first-seen order.
+
+    A kode_bps sent more than once with DIFFERENT raw kode_pum is a conflict: BPS gave two answers, so
+    the single emitted row has no counterpart (kode_kmd/nama_kmd None) and neither candidate is
+    asserted. conflicts = {kode_bps: [distinct raw kode_pum, ...]}. Copies identical in every field
+    are a harmless repeat (counted in repeats, one row kept). Same kode_pum but different names is
+    unexplained: ShapeError, never a guess. Every copy is validated, so a malformed one still raises.
+    """
     if not isinstance(payload, list):
         hint = ""
         if isinstance(payload, dict) and "__PHP_Incomplete_Class_Name" in payload:
             hint = " (__PHP_Incomplete_Class_Name: wrong/missing period param, HTTP 200 silent failure)"
         raise ShapeError(f"expected a list, got {type(payload).__name__}{hint}")
-    out: list[Row] = []
+    first: dict[str, Row] = {}
+    sigs: dict[str, list[tuple]] = {}
     for item in payload:
         if not isinstance(item, dict):
             raise ShapeError(f"item is not an object: {item!r}")
@@ -105,9 +114,28 @@ def parse_list(payload, level: str, parent_bps: str | None, tolerate_short_tail:
         if kode_kmd is not None:
             n = item.get("nama_pum")
             nama_kmd = _clean(n) or None if isinstance(n, str) else None
-        out.append((level, kode_bps, nama_bps, kode_kmd, nama_kmd, parent_bps))
-    return out
+        raw_pum = item.get("kode_pum")
+        sigs.setdefault(kode_bps, []).append((raw_pum if isinstance(raw_pum, str) else "", nama_bps, nama_kmd))
+        first.setdefault(kode_bps, (level, kode_bps, nama_bps, kode_kmd, nama_kmd, parent_bps))
+    conflicts: dict[str, list[str]] = {}
+    repeats = 0
+    for k, ss in sigs.items():
+        if len(ss) == 1:
+            continue
+        cands = list(dict.fromkeys(s[0] for s in ss))
+        if len(cands) > 1:
+            conflicts[k] = cands
+            first[k] = (level, k, first[k][2], None, None, parent_bps)
+        elif len(set(ss)) > 1:
+            raise ShapeError(f"kode_bps {k!r} level={level!r} repeated with the same kode_pum {cands[0]!r} "
+                             f"but different names: {sorted(set(ss))!r}")
+        else:
+            repeats += len(ss) - 1
+    return list(first.values()), conflicts, repeats
 
+def parse_list(payload, level: str, parent_bps: str | None, tolerate_short_tail: bool = False) -> list[Row]:
+    """Rows for one response; never two rows sharing (level, kode_bps). See _scan for duplicates."""
+    return _scan(payload, level, parent_bps, tolerate_short_tail)[0]
 
 def fetch(path: str) -> bytes:
     """GET BASE/path (path may carry a query string). Throttled, retried, raises SourceError."""
@@ -155,6 +183,15 @@ def parse_node(raw: bytes, level: str, parent_bps: str | None) -> list[Row]:
     return parse_list(_load(raw, level, parent_bps), level, parent_bps,
                       tolerate_short_tail=level in SHORT_TAIL_LEVELS)
 
+def conflicts(raw: bytes, level: str) -> dict[str, list[str]]:
+    """{kode_bps: [raw kode_pum, ...]} for codes BPS sent more than once with differing kode_pum.
+    parse_node emits those with no counterpart; this keeps what BPS actually said."""
+    return _scan(_load(raw, level, None), level, None, level in SHORT_TAIL_LEVELS)[1]
+
+def duplicate_rows(raw: bytes, level: str) -> int:
+    """Rows dropped because a kode_bps repeated identically (not conflicts)."""
+    return _scan(_load(raw, level, None), level, None, level in SHORT_TAIL_LEVELS)[2]
+
 def _short_tail(raw: bytes, level: str) -> dict[str, tuple[str, str | None]]:
     """{kode_bps: (raw kode_pum, cleaned nama_pum)} for the rows parse_list tolerated."""
     if level not in SHORT_TAIL_LEVELS:
@@ -163,8 +200,9 @@ def _short_tail(raw: bytes, level: str) -> dict[str, tuple[str, str | None]]:
     if not isinstance(payload, list):
         raise ShapeError(f"expected a list, got {type(payload).__name__}")
     out = {}
+    conf = conflicts(raw, level)  # a conflicted code has no counterpart: nothing to repair
     for item in payload:
-        if isinstance(item, dict) and isinstance(item.get("kode_pum"), str) and _is_short_tail(item["kode_pum"]):
+        if isinstance(item, dict) and isinstance(item.get("kode_pum"), str) and _is_short_tail(item["kode_pum"])                 and _text(item, "kode_bps") not in conf:
             n = item.get("nama_pum")
             out[_text(item, "kode_bps")] = (item["kode_pum"], _clean(n) or None if isinstance(n, str) else None)
     return out
@@ -182,8 +220,10 @@ def placeholder_codes(raw: bytes, level: str) -> dict[str, str]:
     payload = _load(raw, level, None)
     if not isinstance(payload, list):
         raise ShapeError(f"expected a list, got {type(payload).__name__}")
+    conf = conflicts(raw, level)  # reported as conflicts, not as BPS saying "none"
     return {_text(i, "kode_bps"): i["kode_pum"] for i in payload
-            if isinstance(i, dict) and isinstance(i.get("kode_pum"), str) and _is_zero(i["kode_pum"])}
+            if isinstance(i, dict) and isinstance(i.get("kode_pum"), str) and _is_zero(i["kode_pum"])
+            and _text(i, "kode_bps") not in conf}
 
 def fetch_node(level: str, parent_bps: str | None) -> tuple[bytes, list[Row]]:
     """(verbatim response bytes, parsed rows) for the children of one node."""

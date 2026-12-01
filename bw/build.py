@@ -13,6 +13,11 @@ ZERO_OK_LEVELS = {"kec"}
 MAX_ZERO_CODES = 200  # bounds the stored list; the count stays exact
 MAX_REPAIRED_DETAIL = 50  # same: the repaired count stays exact
 MAX_NO_COUNTERPART_DETAIL = 50  # same: the no_counterpart count stays exact
+MAX_CONFLICT_DETAIL = 50  # same: the conflicts count stays exact
+# Fail the run when conflicting duplicate codes exceed this fraction of the rows emitted at any one level.
+# ponytail: tuned ceiling, not a derived number. A handful of BPS-side conflicts is data; a systemic break
+# (a changed response shape, every code repeated) must still stop the crawl. Revisit if real conflicts approach it.
+CONFLICT_MAX_FRACTION = 0.005
 
 _CHILD = {None: "prov", "prov": "kab", "kab": "kec", "kec": "desa"}
 _ORDER = {"prov": 0, "kab": 1, "kec": 2, "desa": 3}
@@ -65,7 +70,14 @@ def _node(raw_dir: Path, parent_level, key: str, counts: dict, on_rows,
             on_rows(out)
         # counted from the archive replay too, so a resumed run reports the same numbers
         counts["no_counterpart"] += sum(1 for r in out if r[3] is None)
+        counts["duplicate_rows"] += source.duplicate_rows(raw, level)
         names = {r[1]: r[2] for r in rows}
+        for k, cands in source.conflicts(raw, level).items():  # replayed from the archive too
+            counts["conflicts"] += 1
+            counts["conflicts_by_level"][level] = counts["conflicts_by_level"].get(level, 0) + 1
+            if len(counts["conflicts_detail"]) < MAX_CONFLICT_DETAIL:
+                counts["conflicts_detail"].append(
+                    {"level": level, "kode_bps": k, "nama_bps": names[k], "candidates": cands})
         for k, raw_pum in source.placeholder_codes(raw, level).items():
             if len(counts["no_counterpart_detail"]) < MAX_NO_COUNTERPART_DETAIL:
                 counts["no_counterpart_detail"].append(
@@ -122,13 +134,17 @@ def walk(raw_dir: Path, fetched_at, on_rows, max_level: str = "desa", refetch: b
     raises; repaired / repaired_detail (first 50) appear in the counts once a repair happened.
     no_counterpart: emitted rows with a NULL kode_kmd; no_counterpart_detail (first 50): the subset BPS
     marked with an all-zero kode_pum placeholder. Stored NULL, never repaired or inferred.
+    conflicts: kode_bps values BPS sent twice with differing kode_pum. One row is emitted, counterpart NULL,
+    neither candidate asserted; conflicts_detail (first 50) lists every raw candidate. The walk raises
+    SourceError once any level's conflicts exceed CONFLICT_MAX_FRACTION of its rows. duplicate_rows: byte-identical repeats, de-duplicated, not conflicts.
     fetched_at is unused here: rows carry no timestamp, the caller stamps them in merge.
     """
     if max_level not in _ORDER:
         raise ValueError(f"unknown max_level {max_level!r}")
     raw_dir = Path(raw_dir)
     counts = {"prov": 0, "kab": 0, "kec": 0, "desa": 0, "skipped": 0, "zero_village_kec": 0,
-              "zero_village_kec_codes": [], "no_counterpart": 0, "no_counterpart_detail": []}
+              "zero_village_kec_codes": [], "no_counterpart": 0, "no_counterpart_detail": [],
+              "conflicts": 0, "conflicts_by_level": {}, "conflicts_detail": [], "duplicate_rows": 0}
     plain: dict = {}  # kode_kmd -> (kode_bps, nama_bps) of every unrepaired kab row, whole walk
     repaired: list = []  # (kode_bps, nama_bps, raw kode_pum, derived); checked against plain after the walk
 
@@ -167,5 +183,10 @@ def walk(raw_dir: Path, fetched_at, on_rows, max_level: str = "desa", refetch: b
         if max_level != "prov":
             below("prov", p)
         print(f"prov {p} {prov[2]}: " + " ".join(f"{k}={counts[k] - before[k]}" for k in ("kab", "kec", "desa")), flush=True)
+    for lvl, n in counts.pop("conflicts_by_level").items():  # internal bookkeeping, not part of the result
+        frac = n / max(1, counts[lvl])
+        if frac > CONFLICT_MAX_FRACTION:
+            raise SourceError(f"{n} conflicting duplicate codes at level {lvl!r} of {counts[lvl]} rows "
+                              f"({frac:.4%} > {CONFLICT_MAX_FRACTION:.2%}): systemic source break, not set aside")
     _check_collisions(repaired, plain)
     return counts
