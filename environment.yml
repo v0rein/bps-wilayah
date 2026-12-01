@@ -1,0 +1,5 @@
+name: bps-wilayah
+channels: [conda-forge]
+dependencies:
+  - python=3.12
+  - python-duckdb
