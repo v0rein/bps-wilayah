@@ -1,9 +1,13 @@
 import json
 import sys
+import time
+import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from bw.source import ShapeError, norm_kmd, parse_list
+from bw import source
+from bw.source import ShapeError, SourceError, norm_kmd, parse_list
 
 FX = Path(__file__).parent / "fixtures"
 
@@ -84,6 +88,117 @@ def test_parse_real_villages():
     assert all(r[0] == "desa" and r[5] == "3171010" for r in rows)
     assert all(r[3] is not None and len(r[3]) == 10 and r[3].isdigit() for r in rows)
     assert ("desa", "3171010001", "CIPEDAK", "3174091006", "CIPEDAK", "3171010") in rows
+
+
+def test_bad_kode_pum_names_region():
+    item = [{"kode_bps": "1101", "nama_bps": "SIMEULUE", "kode_pum": "31.74.09", "nama_pum": "X"}]
+    try:
+        parse_list(item, "kab", "11")
+    except ShapeError as e:
+        m = str(e)
+        assert "1101" in m and "SIMEULUE" in m and "31.74.09" in m and "kab" in m, m
+        return
+    raise AssertionError("expected ShapeError")
+
+
+class FakeResp:
+    def __init__(self, body):
+        self.body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self):
+        return self.body
+
+
+@contextmanager
+def fake_net(handler):
+    """Patch urlopen, sleep, monotonic (fake clock; sleep advances it). Yields (urls, sleeps)."""
+    urls, sleeps, clock = [], [], [1000.0]
+
+    def urlopen(req, timeout=None):
+        urls.append(req.full_url)
+        return handler(req)
+
+    def sleep(s):
+        sleeps.append(s)
+        clock[0] += s
+
+    saved = (urllib.request.urlopen, time.sleep, time.monotonic, source._last_call)
+    urllib.request.urlopen, time.sleep, time.monotonic = urlopen, sleep, lambda: clock[0]
+    source._last_call = 0.0
+    try:
+        yield urls, sleeps
+    finally:
+        urllib.request.urlopen, time.sleep, time.monotonic, source._last_call = saved
+
+
+def ok(payload):
+    return lambda req: FakeResp(json.dumps(payload).encode())
+
+
+def test_get_provinces_sends_periode_pum():
+    with fake_net(ok([])) as (urls, _):
+        source.get_provinces()
+    assert len(urls) == 1
+    assert "periode_bps=2025_1" in urls[0] and "periode_pum=2025" in urls[0], urls[0]
+    assert "periode_kl" not in urls[0]
+
+
+def test_get_villages_path_segments():
+    with fake_net(ok([])) as (urls, _):
+        source.get_villages("3171010")
+    assert "/villages-by-period-and-district/2025_1/2025/3171010" in urls[0], urls[0]
+    assert "?periode" not in urls[0]
+
+
+def test_get_regencies_and_districts_paths():
+    with fake_net(ok([{"kode_bps": "3171", "nama_bps": "A", "kode_pum": "31.74"}])) as (urls, _):
+        rows = source.get_regencies("31")
+    assert urls[0].endswith("/regencies/31")
+    assert rows == [("kab", "3171", "A", "3174", None, "31")]
+    with fake_net(ok([{"kode_bps": "3171010", "nama_bps": "B", "kode_pum": "31.74.09"}])) as (urls, _):
+        rows = source.get_districts("3171")
+    assert urls[0].endswith("/districts/3171")
+    assert rows == [("kec", "3171010", "B", "317409", None, "3171")]
+
+
+def test_fetch_retries_then_raises():
+    def boom(req):
+        raise OSError("down")
+
+    with fake_net(boom) as (urls, sleeps):
+        try:
+            source.fetch("provinces")
+        except SourceError:
+            pass
+        else:
+            raise AssertionError("expected SourceError")
+    assert len(urls) == 4, len(urls)
+    assert sleeps == [5, 15, 45], sleeps  # no sleep after the final failure
+
+
+def test_fetch_throttle_no_burst():
+    with fake_net(lambda req: FakeResp(b"[]")) as (urls, sleeps):
+        source.fetch("a")
+        assert sleeps == []  # clock far past _last_call: no wait
+        source.fetch("b")
+    assert len(urls) == 2
+    assert len(sleeps) == 1 and sleeps[0] >= source.THROTTLE_S - 1e-9, sleeps
+
+
+def test_get_provinces_php_object_raises():
+    with fake_net(ok({"__PHP_Incomplete_Class_Name": "x"})):
+        try:
+            source.get_provinces()
+        except ShapeError as e:
+            assert "__PHP_Incomplete_Class_Name" in str(e)
+            return
+    raise AssertionError("expected ShapeError")
 
 
 def main():

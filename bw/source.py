@@ -65,7 +65,13 @@ def parse_list(payload, level: str, parent_bps: str | None) -> list[Row]:
         if not kode_bps.isascii() or not kode_bps.isdigit():
             raise ShapeError(f"non-digit kode_bps {kode_bps!r}")
         nama_bps = _text(item, "nama_bps")
-        kode_kmd = norm_kmd(item.get("kode_pum"), level)
+        try:
+            kode_kmd = norm_kmd(item.get("kode_pum"), level)
+        except ShapeError as e:
+            raise ShapeError(
+                f"row kode_bps={kode_bps!r} nama_bps={nama_bps!r} level={level!r} "
+                f"kode_pum={item.get('kode_pum')!r}: {e}"
+            ) from e
         # No counterpart code -> no counterpart name either. Never matched by name.
         nama_kmd = None
         if kode_kmd is not None:
