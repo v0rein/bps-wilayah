@@ -39,10 +39,21 @@ def check(con):
         "HAVING count(DISTINCT kode_bps) > 1 ORDER BY 1, 2"
     ), lambda r: f"INFO reverse duplicate: {r[0]} kode_kmd {r[1]} under kode_bps {', '.join(r[2])}")
 
+    # Structural: a row with no key or an unknown level would be invisible to every check below.
+    # The PK blocks a NULL key in normal operation; this gate must not rely on that holding.
+    _capped(msgs, q(
+        "SELECT coalesce(level, '<NULL>'), coalesce(kode_bps, '<NULL>') FROM bridge "
+        "WHERE kode_bps IS NULL OR level IS NULL OR level NOT IN ('prov', 'kab', 'kec', 'desa') ORDER BY 1, 2"
+    ), lambda r: f"FAIL structure: row with level {r[0]} kode_bps {r[1]}")
+
     for lvl, up in PARENT.items():
+        # NOT EXISTS, never NOT IN: `x NOT IN (subquery)` is NULL when the subquery holds a NULL,
+        # which would silently pass every orphan. NOT EXISTS also flags a NULL parent_bps for free
+        # (the inner comparison is never true), so no separate IS NULL arm is needed. The level = ?
+        # on the inner row keeps a parent from matching a same-digit code at the wrong level.
         _capped(msgs, q(
-            "SELECT kode_bps, parent_bps FROM bridge WHERE level = ? AND (parent_bps IS NULL "
-            "OR parent_bps NOT IN (SELECT kode_bps FROM bridge WHERE level = ?)) ORDER BY 1",
+            "SELECT b.kode_bps, b.parent_bps FROM bridge b WHERE b.level = ? AND NOT EXISTS "
+            "(SELECT 1 FROM bridge p WHERE p.level = ? AND p.kode_bps = b.parent_bps) ORDER BY 1",
             lvl, up,
         ), lambda r, lvl=lvl, up=up: f"FAIL referential: {lvl} kode_bps {r[0]} has orphan parent_bps {r[1]} (no {up})")
 
@@ -53,8 +64,8 @@ def check(con):
     for lvl, n in KMD_LEN.items():
         _capped(msgs, q(
             "SELECT kode_bps, kode_kmd FROM bridge WHERE level = ? AND kode_kmd IS NOT NULL "
-            "AND length(kode_kmd) <> ? ORDER BY 1",
+            "AND (length(kode_kmd) <> ? OR NOT regexp_matches(kode_kmd, '^[0-9]+$')) ORDER BY 1",
             lvl, n,
-        ), lambda r, lvl=lvl, n=n: f"FAIL normalisation: {lvl} kode_bps {r[0]} kode_kmd {r[1]!r} length {len(r[1])}, expected {n}")
+        ), lambda r, lvl=lvl, n=n: f"FAIL normalisation: {lvl} kode_bps {r[0]} kode_kmd {r[1]!r}, expected {n} digits")
 
     return msgs

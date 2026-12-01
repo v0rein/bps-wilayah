@@ -70,6 +70,43 @@ def test_multiple_findings():
     assert len(f) == 2, f
     assert any("9999" in m for m in f) and any("desa" in m for m in f), f
 
+def test_null_key_caught_structurally():
+    # The old NOT IN referential check silently passed every orphan when a kode_bps was NULL.
+    # A NULL key (table built without the PK) must be flagged structurally, not slip through.
+    rows = CLEAN + [("kab", None, "3133", "31"), ("kec", "3133010", "313301", "8888")]
+    f = fatal(check(make(rows, pk=False)))
+    assert any("structure" in m for m in f), f          # NULL key named
+    assert any("referential" in m and "3133010" in m for m in f), f  # orphan still caught
+
+def test_unknown_level_caught():
+    f = fatal(check(make(CLEAN + [("kota", "3171", "3171", "31")], pk=False)))
+    assert any("structure" in m and "kota" in m for m in f), f
+
+def test_cross_level_parent_not_matched():
+    # A desa whose parent equals a kab code must NOT be accepted: the parent must exist at kec.
+    rows = CLEAN + [("desa", "3171010099", "3171010099", "3171")]  # 3171 is a kab, not a kec
+    f = fatal(check(make(rows)))
+    assert any("referential" in m and "3171010099" in m for m in f), f
+
+def test_null_parent_is_orphan():
+    rows = CLEAN + [("kab", "3188", "3188", None)]   # kab with no parent
+    f = fatal(check(make(rows)))
+    assert any("referential" in m and "3188" in m for m in f), f
+
+def test_non_digit_kmd_fails():
+    rows = CLEAN + [("kab", "3177", "31ab", "31")]   # right length, not digits
+    f = fatal(check(make(rows)))
+    assert any("normalisation" in m and "3177" in m for m in f), f
+
+def test_cap_keeps_count_and_fatality():
+    # 25 orphan kab rows -> capped to 20 messages + 1 summary, all fatal, count exact.
+    from bw.checks import MAX_PER_CHECK
+    rows = CLEAN + [("kab", f"32{i:02d}", f"32{i:02d}", "88") for i in range(25)]
+    f = fatal(check(make(rows)))
+    ref = [m for m in f if "referential" in m]
+    assert len(ref) == MAX_PER_CHECK + 1, len(ref)
+    assert ref[-1].startswith("FAIL") and "+5 more" in ref[-1], ref[-1]
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0
