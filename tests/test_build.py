@@ -377,8 +377,7 @@ def test_repair_from_children():
     with tempfile.TemporaryDirectory() as d:
         counts, rows = run(Path(d), short_tree())
         kab = [r for r in rows if r[0] == "kab"]
-        assert kab[0][3] is None  # the raw row goes out NULL first ...
-        assert kab[-1] == ("kab", "3310", "KLATEN", "3310", "KAB. KLATEN", "33"), kab  # ... then corrected
+        assert kab == [("kab", "3310", "KLATEN", "3310", "KAB. KLATEN", "33")], kab  # once, corrected, never NULL
         assert counts["repaired"] == 1, counts
         assert counts["repaired_detail"] == [{"kode_bps": "3310", "nama_bps": "KLATEN", "raw": "33.1",
                                               "derived": "3310"}], counts
@@ -432,6 +431,90 @@ def test_repair_needs_kecamatan_level():
             assert False, "expected SourceError"
         except SourceError as e:
             assert "3310" in str(e), e
+
+def multi_tree(provs):
+    """provs: [(prov_code, [(kab_bps, raw kab kode_pum, [kecamatan kode_pum, ...]), ...]), ...] in walk order."""
+    kabs = {pc: [{"kode_bps": k, "nama_bps": f"KAB{k}", "kode_pum": raw, "nama_pum": f"NK{k}"} for k, raw, _ in ks]
+            for pc, ks in provs}
+    kecs = {k: [{"kode_bps": f"{k}{i:03d}", "nama_bps": f"KEC{k}{i}", "kode_pum": c, "nama_pum": f"K{i}"}
+                for i, c in enumerate(cs, 1)] for _, ks in provs for k, _, cs in ks}
+
+    def fetch_node(level, parent):
+        if level == "prov":
+            payload = [{"kode_bps": pc, "nama_bps": f"P{pc}", "kode_pum": pc, "nama_pum": f"P{pc}"} for pc, _ in provs]
+        elif level == "kab":
+            payload = kabs[parent]
+        elif level == "kec":
+            payload = kecs[parent]
+        else:
+            payload = []
+        raw = json.dumps(payload).encode()
+        return raw, source.parse_node(raw, level, parent)
+    return fetch_node
+
+def test_repair_emitted_once():
+    with tempfile.TemporaryDirectory() as d:
+        _, rows = run(Path(d), short_tree(other=("3399", "33.99")))
+        mine = [r for r in rows if r[:2] == ("kab", "3310")]
+        assert mine == [("kab", "3310", "KLATEN", "3310", "KAB. KLATEN", "33")], mine  # once, with the code
+        assert any(r[:2] == ("kab", "3399") and r[3] == "3399" for r in rows)  # a plain sibling still goes out
+
+def test_cross_province_collision_fails():
+    # the plain kab comes in a LATER province than the repaired one: only a whole-walk check sees it
+    later = multi_tree([("33", [("3310", "33.1", ["33.10.01"])]), ("34", [("3410", "33.10", ["34.10.01"])])])
+    earlier = multi_tree([("34", [("3410", "33.10", ["34.10.01"])]), ("33", [("3310", "33.1", ["33.10.01"])])])
+    for fetch in (later, earlier):
+        with tempfile.TemporaryDirectory() as d:
+            try:
+                run(Path(d), fetch)
+                assert False, "expected SourceError"
+            except SourceError as e:
+                m = str(e)
+                assert "3310" in m and "3410" in m and "already used" in m, m
+
+def test_two_pending_siblings_same_code_fails():
+    t = multi_tree([("33", [("3310", "33.1", ["33.10.01"]), ("3311", "33.1", ["33.10.02"])])])
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            run(Path(d), t)
+            assert False, "expected SourceError"
+        except SourceError as e:
+            m = str(e)
+            assert "3310" in m and "3311" in m and "already used" in m, m
+
+def test_repair_inconsistent_prefix_fails():
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            run(Path(d), short_tree(kecs=("33.15.01", "33.15.02")))  # raw 33.1 can only be 33.10
+            assert False, "expected SourceError"
+        except SourceError as e:
+            m = str(e)
+            assert "3310" in m and "KLATEN" in m and "33.1" in m and "3315" in m, m
+
+def test_repair_partial_children_null():
+    # Chosen: NULL-code kecamatan are ignored, the non-null ones must unanimously agree. A kecamatan
+    # can lack a Kemendagri counterpart without making the regency's code unprovable. All-NULL fails.
+    with tempfile.TemporaryDirectory() as d:
+        _, rows = run(Path(d), short_tree(kecs=("33.10.01", "", "33.10.03")))
+        assert ("kab", "3310", "KLATEN", "3310", "KAB. KLATEN", "33") in rows
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            run(Path(d), short_tree(kecs=("", "")))
+            assert False, "expected SourceError"
+        except SourceError as e:
+            assert "3310" in str(e) and "no kecamatan" in str(e), e
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            run(Path(d), short_tree(kecs=("33.10.01", "", "33.15.03")))  # the non-null ones still must agree
+            assert False, "expected SourceError"
+        except SourceError as e:
+            assert "3315" in str(e), e
+
+def test_repair_whitespace_raw():
+    with tempfile.TemporaryDirectory() as d:
+        counts, rows = run(Path(d), short_tree(kab_raw=" 33.1 "))
+        assert ("kab", "3310", "KLATEN", "3310", "KAB. KLATEN", "33") in rows
+        assert counts["repaired"] == 1, counts
 
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

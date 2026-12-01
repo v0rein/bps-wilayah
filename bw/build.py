@@ -57,7 +57,11 @@ def _node(raw_dir: Path, parent_level, key: str, counts: dict, on_rows,
             fh.write(raw)
         os.replace(tmp, f)
     if rows:
-        on_rows(rows)
+        # a pending (truncated-code) kab is withheld: walk() emits it once, repaired, after its kecamatan
+        pend = source.short_tail_codes(raw, level)
+        out = [r for r in rows if r[1] not in pend]
+        if out:
+            on_rows(out)
     elif parent_level == "kec":
         counts["zero_village_kec"] += 1  # counted on resume too, so a resumed run reports the same
         if len(counts["zero_village_kec_codes"]) < MAX_ZERO_CODES:
@@ -65,11 +69,14 @@ def _node(raw_dir: Path, parent_level, key: str, counts: dict, on_rows,
     counts[level] += len(rows)
     return rows, raw
 
-def _repair(reg: Row, raw_pum: str, nama_pum, kids: list[Row], taken: set) -> Row:
+def _repair(reg: Row, raw_pum: str, nama_pum, kids: list[Row]) -> Row:
     """Corrected kab Row for a truncated regency code, proven by its kecamatan; else SourceError.
 
-    Never right-pads and never guesses from a name: every coded child must carry the same
-    4-digit prefix, that prefix must extend the truncated code, and no other kab may own it.
+    Never right-pads and never guesses from a name. BPS truncation only drops a trailing zero, so the
+    true code is exactly raw digits + "0", and the kecamatan must unanimously say so.
+    Kecamatan with a NULL code are ignored: a kecamatan may legitimately lack a Kemendagri
+    counterpart, and failing on one would block the repair of an otherwise provable regency. The
+    non-null ones must all agree; zero non-null children is an error, never a guess.
     """
     who = f"regency kode_bps={reg[1]!r} nama_bps={reg[2]!r} raw kode_pum={raw_pum!r}"
     prefixes = sorted({k[3][:4] for k in kids if k[3]})
@@ -78,14 +85,26 @@ def _repair(reg: Row, raw_pum: str, nama_pum, kids: list[Row], taken: set) -> Ro
     if len(prefixes) > 1:
         raise SourceError(f"{who}: cannot repair, kecamatan disagree on the regency prefix: {prefixes}")
     derived = prefixes[0]
-    if not derived.startswith(raw_pum.replace(".", "")):
-        raise SourceError(f"{who}: cannot repair, kecamatan prefix {derived!r} does not extend the raw code")
-    if derived in taken:
-        raise SourceError(f"{who}: cannot repair, derived code {derived!r} is already used by another regency")
+    want = "".join(raw_pum.split()).replace(".", "") + "0"
+    if derived != want:
+        raise SourceError(f"{who}: cannot repair, kecamatan prefix {derived!r} is not the raw code plus a "
+                          f"trailing zero ({want!r}); inconsistent source data")
     return ("kab", reg[1], reg[2], derived, nama_pum, reg[5])
+
+def _check_collisions(repaired: list, plain: dict) -> None:
+    """A repaired code must be unique across the WHOLE walk, against plain and repaired kab alike."""
+    seen: dict = {}
+    for kode_bps, nama, raw, derived in repaired:
+        other = plain.get(derived) or seen.get(derived)
+        if other:
+            raise SourceError(f"regency kode_bps={kode_bps!r} nama_bps={nama!r} raw kode_pum={raw!r}: derived code "
+                              f"{derived!r} is already used by another regency "
+                              f"(kode_bps={other[0]!r} nama_bps={other[1]!r})")
+        seen[derived] = (kode_bps, nama)
 
 def walk(raw_dir: Path, fetched_at, on_rows, max_level: str = "desa", refetch: bool = False) -> dict:
     """prov -> kab -> kec -> desa. on_rows(rows) once per node, whether fetched or read from the archive.
+    A truncated-code kab is withheld from its node's batch and emitted once, repaired, after its kecamatan.
 
     max_level: deepest level fetched; "kec" never touches villages.
     refetch: ignore existing archives, fetch fresh and re-archive (drift detection).
@@ -100,16 +119,17 @@ def walk(raw_dir: Path, fetched_at, on_rows, max_level: str = "desa", refetch: b
     raw_dir = Path(raw_dir)
     counts = {"prov": 0, "kab": 0, "kec": 0, "desa": 0, "skipped": 0, "zero_village_kec": 0,
               "zero_village_kec_codes": []}
-    taken: set = set()  # kode_kmd of every kab row seen so far, repaired ones included
+    plain: dict = {}  # kode_kmd -> (kode_bps, nama_bps) of every unrepaired kab row, whole walk
+    repaired: list = []  # (kode_bps, nama_bps, raw kode_pum, derived); checked against plain after the walk
 
     def below(parent_level, key):
         rows, raw = _node(raw_dir, parent_level, key, counts, on_rows, refetch)
         lvl = _CHILD[parent_level]
         pending = {}
         if lvl == "kab":
-            taken.update(r[3] for r in rows if r[3])
             codes, names = source.short_tail_codes(raw, "kab"), source.short_tail_names(raw, "kab")
             pending = {k: (codes[k], names[k]) for k in codes}
+            plain.update({r[3]: (r[1], r[2]) for r in rows if r[3] and r[1] not in pending})
             if pending and lvl == max_level:  # no kecamatan will be fetched, so nothing can prove the code
                 k = sorted(pending)[0]
                 raise SourceError(f"regency kode_bps={k!r} raw kode_pum={pending[k][0]!r}: cannot repair "
@@ -121,8 +141,8 @@ def walk(raw_dir: Path, fetched_at, on_rows, max_level: str = "desa", refetch: b
                     continue
                 raw_pum, nama_pum = pending[r[1]]
                 kids = below(lvl, r[1])
-                fixed = _repair(r, raw_pum, nama_pum, kids, taken)
-                taken.add(fixed[3])
+                fixed = _repair(r, raw_pum, nama_pum, kids)
+                repaired.append((r[1], r[2], raw_pum, fixed[3]))
                 on_rows([fixed])
                 # keys appear on the first repair only, so a run with none returns the same counts as before
                 counts["repaired"] = counts.get("repaired", 0) + 1
@@ -137,4 +157,5 @@ def walk(raw_dir: Path, fetched_at, on_rows, max_level: str = "desa", refetch: b
         if max_level != "prov":
             below("prov", p)
         print(f"prov {p} {prov[2]}: " + " ".join(f"{k}={counts[k] - before[k]}" for k in ("kab", "kec", "desa")), flush=True)
+    _check_collisions(repaired, plain)
     return counts

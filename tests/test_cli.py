@@ -154,6 +154,18 @@ def test_no_repairs_reports_zero():
         st = json.loads(open_state(dirs(d)[0]).execute("SELECT stats FROM run_log").fetchone()[0])
         assert st["repaired"] == 0 and st["repaired_detail"] == [], st
 
+def test_refresh_no_phantom_changes():
+    # a repaired regency used to go out NULL then corrected, so every refresh counted ~2 changes per regency
+    from test_build import short_tree
+    with tempfile.TemporaryDirectory() as d:
+        assert go("backfill", d, short_tree()) == 0
+        assert go("refresh", d, short_tree()) == 0
+        assert go("backfill", d, no_fetch) == 0
+        rows = open_state(dirs(d)[0]).execute("SELECT stats FROM run_log ORDER BY started_at").fetchall()
+        sts = [json.loads(r[0]) for r in rows]
+        assert [s["changed"] for s in sts] == [0, 0, 0], sts
+        assert sts[1]["kind"] == "refresh" and sts[1]["repaired"] == 1 and sts[1]["new"] == 0, sts[1]
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0
