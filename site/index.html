@@ -19,6 +19,13 @@
 </head>
 <body>
 <a class="skip" href="#q">Lewati ke pencarian</a>
+<svg class="sprite" width="0" height="0" aria-hidden="true" focusable="false">
+  <symbol id="i-copy" viewBox="0 0 18 18"><rect x="2.75" y="6.75" width="8.5" height="8.5"/><path d="M6.75 6.75v-4h8.5v8.5h-4"/></symbol>
+  <symbol id="i-none" viewBox="0 0 18 18"><circle cx="9" cy="9" r="6.25"/><path d="M4.6 13.4l8.8-8.8"/></symbol>
+  <symbol id="i-ext" viewBox="0 0 18 18"><path d="M7.25 3.75h-4v10.5h10.5v-4"/><path d="M10.25 2.75h5v5M15.25 2.75l-7 7"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 18 18"><circle cx="9" cy="9" r="3"/><path d="M9 1.75v1.5M9 14.75v1.5M1.75 9h1.5M14.75 9h1.5M3.87 3.87l1.06 1.06M13.07 13.07l1.06 1.06M3.87 14.13l1.06-1.06M13.07 4.93l1.06-1.06"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 18 18"><path d="M15 10.2A6.25 6.25 0 1 1 7.8 3 5.5 5.5 0 0 0 15 10.2z"/></symbol>
+</svg>
 
 <div id="mode-banner" class="mode-banner" role="note" hidden>
   Mode contoh: ini data sampel lokal, bukan data terbaru. Hapus <code>?data=sample</code> dari alamat untuk melihat data sebenarnya.
@@ -26,9 +33,8 @@
 
 <header class="top">
   <div class="top-main rise" style="--i:0">
-    <p class="kicker">BPS &harr; Kemendagri &middot; kode wilayah</p>
     <h1>Satu kode, dua sistem</h1>
-    <p class="lede">BPS <b>3171</b> adalah Jakarta Selatan. Kemendagri <b>3171</b> adalah Jakarta Pusat. Menggabungkan data pemerintah dengan kode yang salah sistem tidak memberi galat, hanya wilayah yang keliru. Ketik satu kode atau nama, salin padanannya.</p>
+    <p class="lede">BPS <b>3171</b> adalah Jakarta Selatan. Kemendagri <b>3171</b> adalah Jakarta Pusat. Salah sistem tidak memberi galat, hanya wilayah yang keliru.</p>
   </div>
   <div class="top-side rise" style="--i:1">
     <div class="stamp" id="stamp" hidden>
@@ -37,7 +43,10 @@
       <span id="periode" class="periode"></span>
       <span id="stale" class="stale" hidden></span>
     </div>
-    <button type="button" id="theme" class="btn ghost" aria-pressed="false">Mode gelap</button>
+    <button type="button" id="theme" class="btn ghost icon" aria-pressed="false" aria-label="Mode gelap">
+      <svg class="ic ic-sun" viewBox="0 0 18 18" fill="none" stroke="currentColor" aria-hidden="true" focusable="false"><use href="#i-sun"/></svg>
+      <svg class="ic ic-moon" viewBox="0 0 18 18" fill="none" stroke="currentColor" aria-hidden="true" focusable="false"><use href="#i-moon"/></svg>
+    </button>
   </div>
 </header>
 
@@ -50,17 +59,21 @@
       <input id="q" name="q" type="search" enterkeyhint="search" autocapitalize="off" spellcheck="false" aria-describedby="hint" placeholder="3171, 31.74.09.1006, klaten" disabled>
       <button type="submit" class="btn primary" disabled>Cari</button>
     </div>
-    <p id="hint" class="hint">Kode: 2, 4, 6, 7 atau 10 digit, titik boleh. BPS memakai 2, 4, 7, 10; Kemendagri memakai 2, 4, 6, 10. Nama: minimal 3 huruf.</p>
+    <p id="hint" class="hint">Kode wilayah, atau nama minimal 3 huruf.</p>
     <div class="scope">
       <label for="scope" class="label">Cari juga desa di</label>
       <select id="scope" disabled><option value="">Tidak mencari desa</option></select>
     </div>
-    <p class="hint">Nama desa hanya dicari di provinsi yang Anda pilih; memilihnya memuat satu berkas, bukan semuanya. Pencarian kode desa memuat berkas yang sesuai otomatis.</p>
+    <p class="hint">Nama desa hanya dicari di provinsi yang dipilih. Kode desa dicari otomatis.</p>
     <p class="examples">Coba:
       <button type="button" class="btn ghost ex" data-q="3171" disabled>3171</button>
       <button type="button" class="btn ghost ex" data-q="9419" disabled>9419</button>
       <button type="button" class="btn ghost ex" data-q="klaten" disabled>klaten</button>
     </p>
+    <details class="how">
+      <summary>Cara kerja kode</summary>
+      <p>Titik boleh. BPS memakai kode 2, 4, 7, atau 10 digit; Kemendagri 2, 4, 6, atau 10. Kode 2, 4, dan 10 digit bisa milik kedua sistem dan sering menunjuk wilayah berbeda, jadi tiap hasil diberi label sistem.</p>
+    </details>
   </form>
 
   <div id="alert" class="alert" role="alert" hidden></div>
@@ -75,7 +88,7 @@
   <div class="dl">
     <h2>Unduh data</h2>
     <ul id="downloads">
-      <li><a href="https://github.com/v0rein/bps-wilayah/releases/tag/data" rel="noopener">Semua berkas unduhan (GitHub Releases)</a></li>
+      <li><a href="https://github.com/v0rein/bps-wilayah/releases/tag/data" rel="noopener">Semua berkas unduhan (GitHub Releases)<svg class="ic" viewBox="0 0 18 18" fill="none" stroke="currentColor" aria-hidden="true" focusable="false"><use href="#i-ext"/></svg></a></li>
     </ul>
   </div>
   <p class="note">Sebagian wilayah diperbaiki dari cacat pada sumber BPS, dan sebagian desa punya padanan yang saling bertentangan sehingga dikesampingkan. Rinciannya ada di <a href="https://github.com/v0rein/bps-wilayah#what-the-numbers-mean" rel="noopener">README, bagian &ldquo;What the numbers mean&rdquo;</a>. Halaman ini bukan produk resmi BPS atau Kemendagri.</p>

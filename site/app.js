@@ -18,6 +18,14 @@
   var shardCache = {}; // prov -> Promise<rows>; dropped on failure so "Coba lagi" really retries
   var seq = 0, debounce = null, lastQuery = '';
 
+  function icon(id) {
+    var s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), u = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    s.setAttribute('class', 'ic'); s.setAttribute('viewBox', '0 0 18 18'); s.setAttribute('fill', 'none'); s.setAttribute('stroke', 'currentColor');
+    s.setAttribute('aria-hidden', 'true'); s.setAttribute('focusable', 'false');
+    u.setAttribute('href', '#' + id); s.appendChild(u);
+    return s;
+  }
+
   function h(tag, props) {
     var el = document.createElement(tag), i, k;
     props = props || {};
@@ -36,7 +44,8 @@
   /* ---------- theme ---------- */
   function applyTheme(t) {
     document.documentElement.dataset.theme = t;
-    $('theme').setAttribute('aria-pressed', t === 'dark' ? 'true' : 'false');
+    var tb = $('theme'); // fixed name + aria-pressed; icon shows the current theme
+    tb.setAttribute('aria-pressed', t === 'dark' ? 'true' : 'false');
   }
   $('theme').addEventListener('click', function () {
     var t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
@@ -104,7 +113,7 @@
     ul.textContent = '';
     for (k in m.downloads) {
       if (!/^https:\/\//.test(m.downloads[k])) continue;
-      ul.appendChild(h('li', null, h('a', { href: m.downloads[k], rel: 'noopener', text: k })));
+      ul.appendChild(h('li', null, h('a', { href: m.downloads[k], rel: 'noopener' }, k, icon('i-ext'))));
     }
   }
 
@@ -288,15 +297,17 @@
   }
 
   function copyBtn(code, label) {
-    var b = h('button', { type: 'button', class: 'copy', 'aria-label': 'Salin kode ' + label + ' ' + code, text: 'Salin' });
+    var b = h('button', { type: 'button', class: 'copy', 'aria-label': 'Salin kode ' + label + ' ' + code });
+    var tx = h('span', { text: 'Salin' });
+    b.appendChild(icon('i-copy')); b.appendChild(tx);
     b.addEventListener('click', function () {
       copyText(code).then(function (ok) {
         var live = $('copy-status');
         live.textContent = '';
         setTimeout(function () { live.textContent = ok ? 'Tersalin: ' + code : 'Gagal menyalin ' + code; }, 40);
         if (!ok) return;
-        b.textContent = 'Tersalin'; b.classList.add('done');
-        setTimeout(function () { b.textContent = 'Salin'; b.classList.remove('done'); }, 1500);
+        tx.textContent = 'Tersalin'; b.classList.add('done');
+        setTimeout(function () { tx.textContent = 'Salin'; b.classList.remove('done'); }, 1500);
       });
     });
     return b;
@@ -324,7 +335,7 @@
       s.appendChild(h('div', { class: 'code-row' }, h('span', { class: 'code', text: code }), copyBtn(code, sysName)));
       s.appendChild(h('p', { class: 'name', text: name }));
     } else {
-      s.appendChild(h('p', { class: 'none' }, 'Tidak ada padanan Kemendagri', h('small', { text: 'BPS menyatakan wilayah ini tidak punya kode Kemendagri.' })));
+      s.appendChild(h('p', { class: 'none' }, icon('i-none'), h('span', null, 'Tidak ada padanan Kemendagri', h('small', { text: 'BPS menyatakan wilayah ini tidak punya kode Kemendagri.' }))));
     }
     return s;
   }
