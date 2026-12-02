@@ -1,0 +1,54 @@
+name: diag
+on: workflow_dispatch
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: TLS diagnosis against sig.bps.go.id
+        run: |
+          echo "=== openssl: chain the runner receives ==="
+          echo | openssl s_client -connect sig.bps.go.id:443 -servername sig.bps.go.id -showcerts 2>/dev/null \
+            | grep -E "^ *[0-9]+ s:|^ *i:|Verify return" || true
+          echo
+          echo "=== python ssl facts ==="
+          python - <<'PY'
+          import ssl, socket, urllib.request
+          from pathlib import Path
+          print("OpenSSL:", ssl.OPENSSL_VERSION)
+          print("default verify paths:", ssl.get_default_verify_paths())
+          ctx = ssl.create_default_context()
+          print("default ctx cert count:", len(ctx.get_ca_certs()))
+          # 1. plain default context
+          for label, c in [("default", ssl.create_default_context())]:
+              try:
+                  with socket.create_connection(("sig.bps.go.id", 443), timeout=30) as s:
+                      with c.wrap_socket(s, server_hostname="sig.bps.go.id") as ss:
+                          chain = ss.getpeercert()
+                  print(f"[{label}] handshake OK")
+              except Exception as e:
+                  print(f"[{label}] FAIL: {e!r}")
+          # 2. with our bundled intermediate
+          pem = Path("bw/ca/digicert_g2_intermediate.pem")
+          print("bundled pem exists:", pem.is_file())
+          c = ssl.create_default_context()
+          if pem.is_file():
+              c.load_verify_locations(cafile=str(pem))
+          try:
+              with socket.create_connection(("sig.bps.go.id", 443), timeout=30) as s:
+                  with c.wrap_socket(s, server_hostname="sig.bps.go.id") as ss:
+                      pass
+              print("[bundled] handshake OK")
+          except Exception as e:
+              print(f"[bundled] FAIL: {e!r}")
+          # 3. does bi.go.id (harga-pangan's host) verify with default?
+          try:
+              with socket.create_connection(("www.bi.go.id", 443), timeout=30) as s:
+                  with ssl.create_default_context().wrap_socket(s, server_hostname="www.bi.go.id") as ss:
+                      pass
+              print("[bi.go.id default] handshake OK")
+          except Exception as e:
+              print(f"[bi.go.id default] FAIL: {e!r}")
+          PY
