@@ -1,9 +1,11 @@
 """Fetch and parse BPS sig.bps.go.id kode-relasi (BPS <-> Kemendagri region codes)."""
 import http.client
 import json
+import ssl
 import time
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 BASE = "https://sig.bps.go.id/api/v1/kode-relasi"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
@@ -137,6 +139,27 @@ def parse_list(payload, level: str, parent_bps: str | None, tolerate_short_tail:
     """Rows for one response; never two rows sharing (level, kode_bps). See _scan for duplicates."""
     return _scan(payload, level, parent_bps, tolerate_short_tail)[0]
 
+def _tls_context() -> ssl.SSLContext:
+    """System trust store PLUS the DigiCert intermediate sig.bps.go.id's chain can omit.
+
+    Some edge nodes serve the leaf without the "DigiCert Global G2 TLS RSA SHA256 2020 CA1"
+    intermediate. Windows silently fetches it via the leaf's AIA CA-Issuers URL, but OpenSSL
+    does not chase AIA, so the same request fails on a Linux CI runner with
+    "unable to get local issuer certificate". Shipping the intermediate and adding it on top
+    of the system CAs makes verification succeed whichever node answers.
+    Verification stays ON; this only supplies a missing link, it never trusts anything new
+    (the anchor is still DigiCert Global Root G2, already in every system store).
+    """
+    ctx = ssl.create_default_context()          # loads the system CAs
+    pem = Path(__file__).with_name("ca") / "digicert_g2_intermediate.pem"
+    if pem.is_file():
+        ctx.load_verify_locations(cafile=str(pem))   # additive, not a replacement
+    return ctx
+
+
+_TLS = _tls_context()
+
+
 def fetch(path: str) -> bytes:
     """GET BASE/path (path may carry a query string). Throttled, retried, raises SourceError."""
     global _last_call
@@ -148,7 +171,7 @@ def fetch(path: str) -> bytes:
             time.sleep(wait)
         try:
             req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
-            with urllib.request.urlopen(req, timeout=60) as r:
+            with urllib.request.urlopen(req, timeout=60, context=_TLS) as r:
                 return r.read()
         except (OSError, http.client.HTTPException) as e:
             err = e

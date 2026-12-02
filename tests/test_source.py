@@ -1,3 +1,4 @@
+import ssl
 import json
 import sys
 import time
@@ -163,7 +164,10 @@ def fake_net(handler):
     """Patch urlopen, sleep, monotonic (fake clock; sleep advances it). Yields (urls, sleeps)."""
     urls, sleeps, clock = [], [], [1000.0]
 
-    def urlopen(req, timeout=None):
+    def urlopen(req, timeout=None, context=None):
+        # context must be the bundled-CA SSLContext: sig.bps.go.id's chain can omit the
+        # DigiCert intermediate, and without it a Linux runner fails to verify.
+        assert isinstance(context, ssl.SSLContext), f"fetch must pass an SSLContext, got {context!r}"
         urls.append(req.full_url)
         return handler(req)
 
