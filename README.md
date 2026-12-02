@@ -122,7 +122,7 @@ flowchart LR
 
 ```bash
 python -m bw.cli backfill --state data/state --raw data/raw   # full walk, once, resumable
-python -m bw.cli refresh  --state data/state --raw data/raw   # prov/kab/kec only, monthly drift check
+python -m bw.cli refresh  --state data/state --raw data/raw   # prov/kab/kec only, drift check
 ```
 
 The full walk is about 8,500 requests at no more than one per second, roughly three hours, and resumes from its archive if interrupted.
@@ -131,7 +131,9 @@ Exit codes: `0` success, `1` a check failed, `2` the source failed or an unexpec
 
 Five checks gate every run: forward uniqueness, referential integrity across levels, per-level row counts, code normalisation, and a structural check for rows with no key or an unknown level. Reverse duplicates are reported but not fatal, because a genuine merge can cause them.
 
-Everything runs on free infrastructure: GitHub Actions for the schedule, Release assets for state, Pages for the lookup page. No server, no database.
+**Fetching and publishing are split, on purpose.** `backfill` and `refresh` fetch from `sig.bps.go.id` and must run on a trusted network (locally). From GitHub's hosted runners that host sits behind a Fortinet TLS-intercepting appliance that presents a device-signed certificate; the pipeline refuses it rather than trust a middlebox, which is the verification gate working as intended. So the GitHub Actions workflow never fetches — it only reads the published Release, rebuilds the lookup JSON, and deploys the page (monthly and on demand). Re-running the source fetch is a local command, done when BPS publishes a new Wilkerstat period (about yearly). The source changing roughly once a year is why this cadence costs nothing.
+
+Release assets hold the state; GitHub Pages serves the lookup page. No server, no database.
 
 ## Development
 

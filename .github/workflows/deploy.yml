@@ -1,0 +1,49 @@
+name: deploy
+# This project fetches its source (sig.bps.go.id) ONLY from a trusted network, never here:
+# from GitHub's runners that host sits behind a Fortinet TLS-intercepting appliance that
+# presents a device-signed certificate, and the pipeline refuses it rather than trust a
+# middlebox (verified 2026-12-02; bi.go.id by contrast verifies fine from the same runner).
+# So refreshing the data is a LOCAL command (see README "Development"); this workflow only
+# reads the already-published Release, rebuilds the lookup JSON, and deploys the page.
+on:
+  schedule:
+    - cron: '0 2 1 * *'   # monthly: redeploy from the latest published Release
+  workflow_dispatch:
+concurrency:
+  group: pipeline
+  cancel-in-progress: false
+env:
+  GH_TOKEN: ${{ github.token }}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read   # read-only: this job never rewrites the data Release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install duckdb==2.0.1
+      # Pull only the published state (no BPS fetch), then rebuild the lookup JSON from it.
+      - run: scripts/sync.sh pull
+      - run: python -m bw.export --state data/state --out site/data
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+  deploy:
+    needs: build   # default if: success(): skipped when build failed
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5
